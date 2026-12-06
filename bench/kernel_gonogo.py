@@ -25,6 +25,8 @@ Timing protocol, chosen to match token-by-token decoding:
   ``--repeats`` samples, with methods interleaved to spread out drift.
 * Launch parameters of the genome kernels are tuned in separate, shorter runs,
   then measured again, so the reported time is not the minimum of the search.
+* The power source and Low Power Mode are printed, because both change GPU
+  clocks. Measure on AC power with Low Power Mode off.
 
 Run from the repository root::
 
@@ -40,7 +42,9 @@ import functools
 import itertools
 import math
 import platform
+import re
 import statistics
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -63,8 +67,6 @@ SHAPES = ((2048, 2048), (2048, 8192), (8192, 2048))
 """Weight shapes as ``(out, in)``: square, down-projection, up-projection."""
 SWEEP_P = (2, 4, 8)
 SWEEP_C = (8, 16, 32)
-ROWS_GRID = (1, 2, 4, 8)
-SIMDGROUP_GRID = (2, 4, 8, 16)
 
 INT4_GROUP_SIZE = 64
 INT4_BITS = 4
@@ -75,6 +77,38 @@ KERNELS: dict[str, Callable[..., mx.array]] = {
     "build": genome_matvec_build,
     "table": genome_matvec_table,
 }
+
+Launch = dict[str, Any]
+"""Keyword arguments of a kernel that set its launch, for example ``{"simdgroups": 8}``."""
+
+
+def _grid(**axes: Sequence[Any]) -> list[Launch]:
+    return [dict(zip(axes, values)) for values in itertools.product(*axes.values())]
+
+
+LAUNCH_GRIDS: dict[str, list[Launch]] = {
+    "build": _grid(rows_per_simdgroup=(1, 2, 4, 8), simdgroups=(2, 4, 8, 16)),
+    "table": _grid(
+        simdgroups=(8, 16, 32), chunk=(4, 8, 16), splits=(4, 8, 16), fused_table=(False, True)
+    ),
+}
+QUICK_LAUNCH_GRIDS: dict[str, list[Launch]] = {
+    "build": _grid(rows_per_simdgroup=(2, 4), simdgroups=(4, 8)),
+    "table": _grid(simdgroups=(8, 16), chunk=(8,), splits=(8, 16), fused_table=(False, True)),
+}
+_LAUNCH_LABELS = {
+    "rows_per_simdgroup": "rows",
+    "simdgroups": "sg",
+    "chunk": "chunk",
+    "splits": "splits",
+}
+
+
+def launch_label(launch: Launch) -> str:
+    parts = [f"{_LAUNCH_LABELS[k]} {v}" for k, v in launch.items() if k != "fused_table"]
+    if launch.get("fused_table"):
+        parts.append("fused table")
+    return ", ".join(parts)
 
 
 # --- methods ------------------------------------------------------------------
@@ -178,20 +212,17 @@ class GenomeCase:
     def stored_bytes(self) -> int:
         return self.copies[0].stored_bytes()
 
-    def method(self, kernel: str, rows_per_simdgroup: int, simdgroups: int) -> Method:
+    def method(self, kernel: str, launch: Launch) -> Method:
         first = self.copies[0]
-        apply = functools.partial(
-            KERNELS[kernel], rows_per_simdgroup=rows_per_simdgroup, simdgroups=simdgroups
-        )
+        label = launch_label(launch)
         return Method(
             kernel,
             self.copies,
-            apply,
+            functools.partial(KERNELS[kernel], **launch),
             self.stored_bytes,
             8 * self.stored_bytes / (first.in_features * first.out_features),
-            f"P={self.config.exons_per_block} C={self.config.block_size} "
-            f"rows={rows_per_simdgroup} simdgroups={simdgroups}",
-            f"{rows_per_simdgroup}×{simdgroups}",
+            f"P={self.config.exons_per_block} C={self.config.block_size}; {label}",
+            label,
         )
 
 
@@ -256,19 +287,17 @@ def tune(
     xs: Sequence[mx.array],
     calls: int,
     repeats: int,
-    grid: Sequence[tuple[int, int]],
-) -> tuple[int, int]:
-    """Launch parameters with the lowest median time; checked against the reference."""
-    timings = {}
-    for rows, simdgroups in grid:
-        method = case.method(kernel, rows, simdgroups)
-        timings[rows, simdgroups] = statistics.median(
-            measure([method], xs, calls, repeats)[kernel]
-        )
-    rows, simdgroups = min(timings, key=timings.get)
-    apply = case.method(kernel, rows, simdgroups).apply
-    _check(f"{kernel} {case.config}", apply(case.copies[0], xs[0]), case.expected)
-    return rows, simdgroups
+    grid: Sequence[Launch],
+) -> Launch:
+    """Launch with the lowest median time; checked against the reference."""
+    timings = [
+        statistics.median(measure([case.method(kernel, launch)], xs, calls, repeats)[kernel])
+        for launch in grid
+    ]
+    best = grid[int(np.argmin(timings))]
+    apply = case.method(kernel, best).apply
+    _check(f"{kernel} {case.config} {best}", apply(case.copies[0], xs[0]), case.expected)
+    return best
 
 
 # --- report -------------------------------------------------------------------
@@ -324,7 +353,7 @@ class SweepResult:
 def sweep_table(results: Sequence[SweepResult]) -> list[str]:
     lines = [
         "| P | C | Bits/weight | int4 µs | build µs | table µs | Best vs int4 "
-        "| Rows × simdgroups (build; table) |",
+        "| Launch (build; table) |",
         "|---:|---:|---:|---:|---:|---:|---:|---|",
     ]
     for r in results:
@@ -338,6 +367,28 @@ def sweep_table(results: Sequence[SweepResult]) -> list[str]:
 
 
 # --- main ---------------------------------------------------------------------
+
+
+def power_state() -> str:
+    """Power source and Low Power Mode, read with ``pmset`` (macOS)."""
+    def pmset(*args: str) -> str:
+        return subprocess.run(
+            ["pmset", "-g", *args], capture_output=True, text=True, check=True
+        ).stdout
+
+    try:
+        source, settings = pmset("batt"), pmset()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    if "AC Power" in source:
+        source = "AC power"
+    elif "Battery Power" in source:
+        source = "battery"
+    else:
+        source = "unknown source"
+    match = re.search(r"lowpowermode\s+(\d)", settings)
+    low_power = "unknown" if match is None else ("on" if match.group(1) == "1" else "off")
+    return f"{source}, Low Power Mode {low_power}"
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -361,7 +412,7 @@ def sweep_point(
     block_size: int,
     int4: Method,
     xs: Sequence[mx.array],
-    grid: Sequence[tuple[int, int]],
+    grids: dict[str, list[Launch]],
 ) -> tuple[SweepResult, list[Method]]:
     """Check, tune and measure both kernels for one ``(P, C)`` setting."""
     out_features, in_features = shape
@@ -378,7 +429,8 @@ def sweep_point(
     for kernel, fn in KERNELS.items():
         _check(f"{kernel} default launch", fn(case.copies[0], xs[0]), case.expected)
     tuned = [
-        case.method(k, *tune(case, k, xs, args.calls, args.tune_repeats, grid)) for k in KERNELS
+        case.method(k, tune(case, k, xs, args.calls, args.tune_repeats, grids[k]))
+        for k in KERNELS
     ]
     samples = measure([int4, *tuned], xs, args.calls, args.repeats)
     result = SweepResult(
@@ -397,7 +449,7 @@ def run_shape(
     rng: np.random.Generator,
     shape: tuple[int, int],
     sweep: Sequence[tuple[int, int]],
-    grid: Sequence[tuple[int, int]],
+    grids: dict[str, list[Launch]],
 ) -> tuple[float, str, float]:
     """Print the tables for one shape. Returns the best genome time, its kernel and int4 time."""
     out_features, in_features = shape
@@ -415,7 +467,7 @@ def run_shape(
     sweep_results = []
     go_methods: list[Method] = []
     for p, c in sweep:
-        result, tuned = sweep_point(args, rng, shape, p, c, int4, xs, grid)
+        result, tuned = sweep_point(args, rng, shape, p, c, int4, xs, grids)
         sweep_results.append(result)
         if (p, c) == (GO_P, GO_C):
             go_methods = tuned
@@ -437,11 +489,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     rng = np.random.default_rng(args.seed)
     sweep = [(GO_P, GO_C)] if args.quick else list(itertools.product(SWEEP_P, SWEEP_C))
-    grid = list(
-        itertools.product((2, 4), (4, 8))
-        if args.quick
-        else itertools.product(ROWS_GRID, SIMDGROUP_GRID)
-    )
+    grids = QUICK_LAUNCH_GRIDS if args.quick else LAUNCH_GRIDS
+    power = power_state()
+    if power != "AC power, Low Power Mode off":
+        print(f"warning: {power}; GPU clocks may be lowered", file=sys.stderr)
 
     info = mx.device_info()
     print("# Kernel go/no-go benchmark\n")
@@ -451,6 +502,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"- macOS {platform.mac_ver()[0]}, Python {platform.python_version()}, "
         f"MLX {mx.__version__}"
     )
+    print(f"- Power: {power}")
     print(
         f"- Protocol: batch 1, float16 activations, dependent chain of {args.calls} products, "
         f"median of {args.repeats} chains, weight working set ≥ {args.working_set_mb} MB "
@@ -459,7 +511,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     verdicts = []
     for shape in SHAPES:
-        verdicts.append((shape, *run_shape(args, rng, shape, sweep, grid)))
+        verdicts.append((shape, *run_shape(args, rng, shape, sweep, grids)))
         mx.clear_cache()
 
     print(f"\n## Verdict (P = {GO_P}, C = {GO_C})\n")
