@@ -20,6 +20,11 @@ module-root = ""
 testpaths = ["tests"]
 
 [dependency-groups]
+bench = [
+    "huggingface-hub>=2.6.0",
+    "mlx-lm>=0.32.2",
+    "pyarrow>=26.0.1",
+]
 dev = [
     "pytest>=9.2.0",
 ]
