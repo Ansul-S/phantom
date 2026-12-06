@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phantom architecture</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500&family=IBM+Plex+Sans+Condensed:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE   everyday-technical: a working model to poke at, plain words, honest labels
+   IDEA    a stained tissue plate from a neuroscience atlas, relabelled as a chip
+   PICTURE the live architecture: a word travels input, router, built experts, hippocampus, output
+   COLOUR  white plate, eosin-pink band, hematoxylin ink; GFP green = expressed, violet = cortex, magenta = hippocampus
+   TYPE    IBM Plex Sans Condensed titles, Plex Sans text, Plex Mono for codes
+   LAYOUT  title band over a full-width diagram, controls and live figures; sections stack below 760px */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#15101f);--band:light-dark(#fbe4ec,#1e1630);--ink:light-dark(#1e1433,#efe9f7);--mut:light-dark(#5d5470,#b3a9c6);--line:light-dark(#d8cde4,#3b3050);--panel:light-dark(#faf6fc,#1b1428);--off:light-dark(#ece6f2,#2a2238);--gen:light-dark(#1d8a46,#33ab5f);--cor:light-dark(#5b3bb0,#9a7bf0);--hip:light-dark(#c2185b,#f0609a);--on:light-dark(#ffffff,#15101f)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(26px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.top{background:var(--band)}
+h1{font:700 clamp(32px,5vw,50px)/1.05 "IBM Plex Sans Condensed",sans-serif;letter-spacing:-.02em;margin:0 0 10px;text-wrap:balance}
+h2{font:700 clamp(24px,3vw,32px)/1.1 "IBM Plex Sans Condensed",sans-serif;letter-spacing:-.01em;margin:0 0 10px;text-wrap:balance}
+h3{font:700 18px/1.2 "IBM Plex Sans Condensed",sans-serif;margin:0 0 8px}
+p{margin:0 0 12px}
+.lede{max-width:70ch;margin-bottom:18px}
+.fig{position:relative;height:400px;background:var(--bg);border:1px solid var(--line);border-radius:14px;color:var(--mut)}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font-family:"IBM Plex Sans",sans-serif;paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
+.nb{fill:var(--panel);stroke:var(--line);stroke-width:1.5}
+.nb.cx{stroke:var(--cor)}.nb.hp{stroke:var(--hip)}.nb.lit{stroke:var(--hip);stroke-width:3}
+.t{font-size:14px;font-weight:600;fill:var(--ink)}
+.s{font-size:13px;fill:var(--mut)}
+.cell{fill:var(--off)}.cell.on{fill:var(--gen)}
+.ct{font-size:13px;fill:var(--mut);stroke:none}.ct.on{fill:var(--on);font-weight:600}
+.bead{fill:var(--off);stroke:var(--line)}.bead.on{fill:var(--gen);stroke:var(--gen)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;color:var(--mut);margin-top:10px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.ctrl{display:flex;flex-wrap:wrap;gap:12px 22px;align-items:center;margin:16px 0}
+button{font:600 16px "IBM Plex Sans",sans-serif;min-height:44px;padding:0 18px;border-radius:10px;border:1.5px solid var(--cor);background:var(--cor);color:var(--on);cursor:pointer}
+button.ghost{background:transparent;color:var(--cor)}
+button:hover{filter:brightness(1.1)}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--gen);outline-offset:2px}
+label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+input[type=range]{accent-color:var(--cor);width:150px;min-height:44px}
+select,input[type=text]{font:16px "IBM Plex Sans",sans-serif;min-height:44px;padding:0 10px;border:1.5px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);max-width:100%}
+output{font-weight:600;min-width:1.5em}
+.sent{display:flex;flex-wrap:wrap;gap:4px}
+.sent span{padding:2px 6px;border-radius:6px}
+.sent .cur{background:var(--gen);color:var(--on)}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(12em,1fr));gap:12px}
+.tile{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px 14px}
+.tile .k{font-size:13px;color:var(--mut)}
+.tile .v{font:700 clamp(20px,2.4vw,26px)/1.2 "IBM Plex Sans Condensed",sans-serif;overflow-wrap:anywhere}
+.tile .s2{font-size:14px;color:var(--mut);overflow-wrap:anywhere}
+section{border-top:1px solid var(--line)}
+.two{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(20px,4vw,48px);align-items:start}
+@media(max-width:760px){.two{grid-template-columns:minmax(0,1fr)}}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(17em,1fr));gap:10px 32px;padding-left:1.3em;margin:0}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.lib{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin-bottom:14px}
+.ex{border:1.5px solid var(--line);border-radius:8px;padding:6px;position:relative;font-size:13px;color:var(--mut);background:var(--bg)}
+.ex.on{border-color:var(--gen);color:var(--ink)}
+.ex b{position:absolute;top:3px;right:5px;background:var(--gen);color:var(--on);border-radius:99px;padding:0 6px;font-size:13px;line-height:19px}
+.strip{display:block;width:100%;height:28px}
+.strip rect{fill:var(--mut)}.strip rect.g{fill:var(--gen)}.strip rect.c{fill:var(--cor)}
+.strip line{stroke:var(--line);stroke-width:1;vector-effect:non-scaling-stroke}
+.rrow{display:grid;grid-template-columns:6.5em minmax(0,1fr);gap:10px;align-items:center;margin:4px 0}
+.code{font:500 14px "IBM Plex Mono",monospace;white-space:nowrap}
+.big .strip{height:44px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(9.5em,1fr));gap:10px;margin-top:14px}
+.row{display:grid;grid-template-columns:6.5em minmax(0,1fr) 5.5em;gap:10px;align-items:center;margin:5px 0;font-size:15px}
+.bar{display:block;height:14px;background:var(--off);border-radius:0 4px 4px 0}
+.bar i{display:block;height:100%;border-radius:0 4px 4px 0;background:var(--mut)}
+.bar i.g{background:var(--gen)}.bar i.c{background:var(--cor)}.bar i.h{background:var(--hip)}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:13px;color:var(--mut);font-weight:500}
+th.num,td.num{text-align:right}
+td .bar{margin-bottom:3px}
+.note{font-size:14px;color:var(--mut);max-width:78ch;margin-top:12px}
+.mem{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin-top:14px}
+@media(max-width:600px){.mem{grid-template-columns:minmax(0,1fr)}}
+.m{border:1px solid var(--line);border-left:4px solid var(--hip);border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:15px;background:var(--bg)}
+.m.ssd{border-left:4px dashed var(--mut);color:var(--mut)}
+.m.ctx{border-left-color:var(--cor)}
+.m .bar{height:6px;margin-top:6px}
+.cap{font-size:13px;color:var(--mut);margin:0 0 8px}
+.empty{font-size:14px;color:var(--mut)}
+.mc{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:10px}
+.mc input[type=text]{flex:1 1 14em}
+.bits{display:grid;grid-template-columns:repeat(64,minmax(0,1fr));gap:1px;margin:4px 0 10px}
+.bits span{height:14px;background:var(--off);border-radius:1px}
+.bits span.k{background:var(--hip)}.bits span.q{background:var(--cor)}.bits span.n{background:var(--mut)}
+.log{font-weight:500;min-height:1.6em;margin:10px 0}
+.srow{margin:6px 0;font-size:15px}
+.srow .l{display:flex;justify-content:space-between;gap:10px}
+.tag{font-size:13px;color:var(--mut);white-space:nowrap}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(16em,1fr));gap:14px}
+.card{border:1.5px dashed var(--line);border-radius:14px;padding:16px}
+.card h3{color:var(--mut)}
+.card p{font-size:15px;margin:6px 0}
+footer{font-size:14px;color:var(--mut)}
+@media(max-width:600px){table{font-size:14px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--mut);font-size:13px}.stack td.wide{display:block}.stack td.wide::before{display:block}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<header class="band top">
+<div class="wrap">
+<h1>Phantom architecture</h1>
+<p class="lede">The model stores a recipe instead of weights. It builds only the experts each word needs, and a fast memory learns facts in one step, lets unused ones fall silent onto the SSD, and brings them back on a strong cue. Every part below runs as a small toy in your browser.</p>
+<div class="fig" id="arch"><svg id="archsvg" role="img" aria-label="Architecture: a word passes attention and a router, which switches on a few experts built from the genome; the hippocampus adds recalled memories before the output. Silent memories sit on the SSD; sleep replays memories into the genome codes."></svg></div>
+<div class="legend"><span><i style="background:var(--gen)"></i>Built for this word</span><span><i style="background:var(--cor)"></i>Cortex</span><span><i style="background:var(--hip)"></i>Hippocampus</span><span>Arrows between hippocampus and SSD: memories fade out, and a strong cue brings them back</span><span>Dashed violet line: sleep replays memories into the genome codes</span></div>
+<div class="ctrl">
+<button id="next">Send next word</button>
+<label for="k">Experts switched on per word <input type="range" id="k" min="1" max="4" value="2"><output id="kv">2</output></label>
+<div class="sent" id="sent" aria-label="Sample sentence"></div>
+</div>
+<div class="figs" id="figs"></div>
+</div>
+</header>
+
+<section class="band"><div class="wrap">
+<h2>The path of one word</h2>
+<ol class="steps">
+<li>The word becomes a vector and passes through attention, as in a normal transformer.</li>
+<li>The router scores the 8 experts and switches on the top few. This is gene expression: most of the model stays silent.</li>
+<li>Each chosen expert is built on the chip from the genome. A fixed hash picks shared exons, the stored 4-bit codes mix them, and the result is never written back to memory.</li>
+<li>The hippocampus compares the hidden state with its stored memory keys and adds back what it recalls.</li>
+<li>Memories that go unused fade and move to the SSD. A strong cue still brings them back.</li>
+<li>During sleep, strong memories are replayed into the genome codes, so the cortex knows them without the hippocampus.</li>
+</ol>
+</div></section>
+
+<section class="band" id="genome"><div class="wrap two">
+<div>
+<h2>Genome: every block of weights is built from shared exons</h2>
+<p>One library of 16 exons serves the whole model. For each block, a fixed hash picks which exons to use, so that choice costs no storage. The only thing stored is one small code per exon.</p>
+<p id="gwhere" class="code"></p>
+<div class="ctrl">
+<button id="pick" class="ghost">Pick another block</button>
+<label for="P">Exons per block <input type="range" id="P" min="1" max="8" value="4"><output id="Pv">4</output></label>
+<label for="C">Block size <select id="C"><option value="8">8 weights</option><option value="16" selected>16 weights</option><option value="32">32 weights</option></select></label>
+</div>
+<div class="stats" id="gstats"></div>
+<p class="note">The codes here are random stand-ins for learned ones. Whether a model trained this way keeps its quality at these sizes is hypothesis H1, tested in Phase 2.</p>
+</div>
+<div class="panel">
+<h3>Exon library (shared by every layer and expert)</h3>
+<div class="lib" id="lib"></div>
+<h3>Recipe for this block</h3>
+<div id="recipe"></div>
+<h3 style="margin-top:12px">Built block, used once and discarded</h3>
+<div class="big" id="built"></div>
+</div>
+</div></section>
+
+<section class="band" id="expression"><div class="wrap two">
+<div>
+<h2>Expression: only the chosen experts are built</h2>
+<p>For the word <strong id="rword"></strong>, the router gives each expert a score. Only the top ones are built and run; the rest cost nothing for this word.</p>
+<div id="route"></div>
+</div>
+<div>
+<h3>What one word costs on the M4 (estimate)</h3>
+<table class="stack"><thead><tr><th>Setup</th><th>Read per word</th><th class="num">Time per word, at least</th><th>Limited by</th></tr></thead><tbody id="cost"></tbody></table>
+<p class="note">These figures come from the design formula for a 1-billion-parameter reference model, not from measurement: 30% of weights in attention, 70% in 8 experts, about 120 GB/s of memory and roughly 4 trillion operations per second on the GPU. Rebuilding a weight costs one multiply-add per exon, so more exons per block shift the limit from memory to compute. Phase 1 measures both for real.</p>
+</div>
+</div></section>
+
+<section class="band" id="memory"><div class="wrap">
+<h2>Hippocampus: learns in one step, lets memories fall silent</h2>
+<div class="two">
+<div>
+<p>Each memory gets a sparse key: 6 of 64 cells switched on, like the sparse codes of the dentate gyrus. Storing a memory is one write, with no training. Unused memories weaken, and below the silence line they move to the SSD. Like the engram experiments of 2015, a silent memory is still stored: a strong enough cue recalls it.</p>
+<form class="mc" id="sform"><input type="text" id="fact" maxlength="80" placeholder="Type a fact to store" aria-label="Fact to store"><button type="submit">Store</button></form>
+<div class="mc"><button class="ghost" id="tick">A day passes</button><button class="ghost" id="sleep">Sleep</button></div>
+<div class="mc"><select id="cue" aria-label="Memory to cue"></select><button id="recall">Recall from half a cue</button></div>
+<p class="log" id="log" aria-live="polite"></p>
+<p class="cap">Sample facts, made up for the demo.</p>
+</div>
+<div class="panel" id="rec"><p class="empty">Pick a memory and press "Recall from half a cue" to see pattern completion.</p></div>
+</div>
+<div class="mem">
+<div><h3>Active, in RAM <span class="tag" id="nram"></span></h3><div id="mram"></div></div>
+<div><h3>Silent, on the SSD</h3><div id="mssd"></div></div>
+<div><h3>In the cortex after sleep</h3><div id="mctx"></div></div>
+</div>
+</div></section>
+
+<section class="band" id="parked"><div class="wrap">
+<h2>Parked until we decide</h2>
+<p>These parts are left out of the core for now, based on the literature review. Each one has a place it would plug in.</p>
+<div class="cards">
+<div class="card"><h3>Spiking neurons</h3><p><strong>Would plug in:</strong> inside each expert, replacing continuous units.</p><p><strong>Why parked:</strong> on normal chips, spiking language models lose about 0.3 nats at equal compute (NeurIPS 2026). Their energy savings need neuromorphic chips. Kept as one comparison on vision.</p></div>
+<div class="card"><h3>Local learning</h3><p><strong>Would plug in:</strong> training the genome codes with synapse-like rules and a dopamine-like signal, instead of backpropagation.</p><p><strong>Why parked:</strong> e-prop and Forward-Forward learn more slowly and reach lower accuracy. The hippocampus already learns locally, in one step.</p></div>
+<div class="card"><h3>Myelin-style delays</h3><p><strong>Would plug in:</strong> a learnable delay on each connection.</p><p><strong>Why parked:</strong> so far, learnable delays have helped only spiking networks on speech tasks.</p></div>
+</div>
+</div></section>
+
+<footer class="band"><div class="wrap">
+<p>This is a toy: seeded random numbers stand in for learned codes and memory keys, and the cost figures are estimates from the design formula. The real build is in MLX on the M4, starting with Phase 1. The reasoning and sources are in <span class="code">docs/literature-review.md</span> and <span class="code">docs/proposal.md</span>.</p>
+</div></footer>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const hash=s=>{let h=2166136261;for(const ch of String(s)){h^=ch.charCodeAt(0);h=Math.imul(h,16777619)>>>0}return h%2147483646+1};
+const rng=seed=>{let s=seed%2147483647;if(s<=0)s+=2147483646;return()=>(s=s*16807%2147483647)/2147483647};
+const reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const E=8,LIB=16,D=64,K=6,CAP=5,N=1e9,BW=120e9,OPS=4e12,Q4=4.25;
+const words=["The","cat","sat","on","the","warm","mat","near","the","lab","window","."];
+const stop=new Set(["the","on","near","a","and","of"]);
+const S={ti:1,k:2,P:4,C:16,blk:[2,5,11],mem:[],last:null,log:'',n:0};
+const R0=rng(7);
+const lib=Array.from({length:LIB},()=>Array.from({length:32},()=>Math.max(-1,Math.min(1,(R0()+R0()+R0()-1.5)/0.9))));
+const route=w=>{const r=rng(hash(w.toLowerCase())+3);const z=Array.from({length:E},()=>(r()+r()+r()-1.5)*3.2);const m=Math.max(...z);const e=z.map(v=>Math.exp(v-m));const t=e.reduce((a,b)=>a+b,0);return e.map(v=>v/t)};
+const topk=(p,k)=>p.map((v,i)=>[v,i]).sort((a,b)=>b[0]-a[0]).slice(0,k).map(x=>x[1]);
+const bpw=()=>4*S.P/S.C+16/128;
+const exonsFor=(l,e,b)=>Array.from({length:S.P},(_,p)=>hash(`${l}-${e}-${b}-${p}`)%LIB);
+const coefFor=(l,e,b)=>Array.from({length:S.P},(_,p)=>(hash(`c${l}-${e}-${b}-${p}`)%16)-8);
+const keyOf=t=>{const r=rng(hash(t.trim().toLowerCase())+11),s=new Set();while(s.size<K)s.add(Math.floor(r()*D));return s};
+const fmtB=b=>b>=1e9?(b/1e9).toFixed(2)+' GB':(b/1e6).toFixed(0)+' MB';
+const list=a=>a.length<2?String(a[0]):a.slice(0,-1).join(', ')+' and '+a[a.length-1];
+const ram=()=>S.mem.filter(m=>m.t==='ram');
+const evict=keep=>{const r=ram().filter(m=>m!==keep);if(ram().length<=CAP||!r.length)return null;const w=r.reduce((a,b)=>a.s<=b.s?a:b);w.t='ssd';return w};
+function store(text){text=text.trim();if(!text)return;let m=S.mem.find(x=>x.x.toLowerCase()===text.toLowerCase());if(m){m.t='ram';m.s=1}else{m={x:text,key:keyOf(text),s:1,t:'ram'};S.mem.push(m)}const w=evict(m);S.log=`Stored “${text}” in one step, with no training.`+(w?` RAM was full, so “${w.x}” fell silent and moved to the SSD.`:'')}
+function tick(){const fell=[];for(const m of S.mem){if(m.t==='ram'){m.s*=0.6;if(m.s<0.3){m.t='ssd';fell.push(`“${m.x}”`)}}else if(m.t==='ssd')m.s=Math.max(0.05,m.s*0.8)}S.log=fell.length?`A day passed. Fell silent and moved to the SSD: ${list(fell)}.`:'A day passed. Every active memory weakened; none crossed the silence line yet.'}
+function sleep(){const mv=ram().filter(m=>m.s>=0.5);mv.forEach(m=>m.t='ctx');S.log=mv.length?`Slept. Replayed ${mv.length} strong ${mv.length>1?'memories':'memory'} into the cortex codes and freed ${mv.length>1?'their slots':'its slot'}.`:'Slept. No active memory was strong enough to replay. Recall one first to strengthen it.'}
+function recall(i){const m0=S.mem[i];if(!m0)return;const r=rng(hash(m0.x)+(++S.n)*7919);const half=[...m0.key].sort(()=>r()-0.5).slice(0,K/2);let nz;do{nz=Math.floor(r()*D)}while(m0.key.has(nz));const cue=new Set([...half,nz]);const sc=m=>[...cue].filter(j=>m.key.has(j)).length/cue.size;const rows=S.mem.map(m=>({m,v:sc(m)}));const best=t=>rows.filter(o=>o.m.t===t).sort((a,b)=>b.v-a.v)[0];let hit=null,where='';for(const t of['ram','ctx','ssd']){const b=best(t);if(b&&b.v>=0.5){hit=b.m;where=t;break}}let w=null;if(hit&&where!=='ctx'){hit.s=1;hit.t='ram';if(where==='ssd')w=evict(hit)}const pc=hit?Math.round(sc(hit)*100):0;S.log=!hit?'Nothing matched the cue strongly enough.':where==='ram'?`Recalled “${hit.x}” from half a cue: ${pc}% of the cue cells matched.`:where==='ctx'?`“${hit.x}” is now known by the cortex, so it was answered without the hippocampus.`:`No active memory matched, so the SSD index was checked: “${hit.x}” came back from silence and returned to RAM.`+(w?` “${w.x}” moved out to make room.`:'');S.last={cue,key:m0.key,rows,hit}}
+const wordHit=w=>{const c=w.toLowerCase().replace(/[^a-z0-9]/g,'');if(c.length<3||stop.has(c))return null;const re=new RegExp(`\\b${c}\\b`,'i');for(const t of['ram','ctx','ssd']){const m=S.mem.find(m=>m.t===t&&re.test(m.x));if(m)return{m,t}}return null};
+
+const box=$('arch'),svg=$('archsvg');let pts=[],raf=0;
+const L={
+wide:{h:400,n:{in:[.01,.36,.10,.52],at:[.12,.36,.23,.52],rt:[.25,.36,.32,.52],ex:[.37,.08,.63,.66],hip:[.68,.24,.85,.56],out:[.89,.36,.99,.52],gen:[.37,.76,.63,.97],ssd:[.68,.76,.85,.97]},
+e:[['in','r','at','l',''],['at','r','rt','l',''],['rt','r','ex','l','top k'],['ex','r','hip','l','state'],['hip','r','out','l',''],['gen','t','ex','b','builds'],['hip','b','ssd','t','fades',-14],['ssd','t','hip','b','cue',14]]},
+tall:{h:600,n:{in:[.03,.01,.58,.08],at:[.03,.11,.58,.18],rt:[.03,.21,.58,.28],ex:[.03,.32,.58,.62],hip:[.03,.67,.58,.79],out:[.03,.88,.58,.97],gen:[.64,.36,.97,.58],ssd:[.64,.67,.97,.79]},
+e:[['in','b','at','t',''],['at','b','rt','t',''],['rt','b','ex','t','top k'],['ex','b','hip','t','state'],['hip','b','out','t',''],['gen','l','ex','r',''],['hip','r','ssd','l','',-12],['ssd','l','hip','r','',12]]}};
+const anc=(r,s,o=0)=>{const cx=(r[0]+r[2])/2,cy=(r[1]+r[3])/2;return s==='r'?[r[2],cy+o]:s==='l'?[r[0],cy+o]:s==='t'?[cx+o,r[1]]:[cx+o,r[3]]};
+const rect=(r,c,d)=>`<rect x="${r[0]}" y="${r[1]}" width="${r[2]-r[0]}" height="${r[3]-r[1]}" rx="10" class="nb ${c}"${d?' stroke-dasharray="6 4"':''}/>`;
+const lbl=(r,t,s)=>{const cx=(r[0]+r[2])/2,cy=(r[1]+r[3])/2;return s?`<text x="${cx}" y="${cy-3}" text-anchor="middle" class="t">${t}</text><text x="${cx}" y="${cy+15}" text-anchor="middle" class="s">${s}</text>`:`<text x="${cx}" y="${cy+5}" text-anchor="middle" class="t">${t}</text>`};
+function draw(){const W=box.clientWidth,wide=W>=720,lay=wide?L.wide:L.tall,H=lay.h;if(box.style.height!==H+'px')box.style.height=H+'px';
+const n={};for(const k in lay.n){const r=lay.n[k];n[k]=[r[0]*W,r[1]*H,r[2]*W,r[3]*H]}
+const w=words[S.ti],ch=topk(route(w),S.k),h=wordHit(w);
+let o=`<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker><marker id="av" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--cor)"/></marker></defs>`;
+for(const[a,sa,b,sb,lab,off=0]of lay.e){const[x1,y1]=anc(n[a],sa,off),[x2,y2]=anc(n[b],sb,off);o+=`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="currentColor" stroke-width="1.5" marker-end="url(#ah)"/>`;if(lab){const v=sa==='t'||sa==='b',mx=(x1+x2)/2,my=(y1+y2)/2;o+=v?`<text x="${off<0?mx-8:mx+8}" y="${my+4}" text-anchor="${off<0?'end':'start'}" class="s">${lab}</text>`:`<text x="${mx}" y="${my-8}" text-anchor="middle" class="s">${lab}</text>`}}
+const hp=n.hip,gp=n.gen,s0=wide?[hp[0]+10,hp[3]]:[hp[2]-10,hp[1]],s1=wide?[gp[2]-10,gp[1]]:[gp[0]+10,gp[3]];
+o+=`<line x1="${s0[0]}" y1="${s0[1]}" x2="${s1[0]}" y2="${s1[1]}" stroke="var(--cor)" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#av)"/>`;
+o+=rect(n.in,'')+lbl(n.in,esc(w))+rect(n.at,'')+lbl(n.at,'Attention')+rect(n.rt,'')+lbl(n.rt,'Router')+rect(n.out,'')+lbl(n.out,'Output',wide?'next word':'next word');
+const ex=n.ex;o+=rect(ex,'cx')+`<text x="${ex[0]+10}" y="${ex[1]+21}" class="t">Cortex: ${E} experts</text>`;
+const cols=wide?4:2,rows=E/cols,g=6,x0=ex[0]+10,y0=ex[1]+32,cw=(ex[2]-ex[0]-20-(cols-1)*g)/cols,chh=(ex[3]-y0-10-(rows-1)*g)/rows;
+for(let i=0;i<E;i++){const c=i%cols,r=Math.floor(i/cols),x=x0+c*(cw+g),y=y0+r*(chh+g),on=ch.includes(i);o+=`<rect x="${x}" y="${y}" width="${cw}" height="${chh}" rx="6" class="cell${on?' on':''}"/><text x="${x+cw/2}" y="${y+chh/2+5}" text-anchor="middle" class="ct${on?' on':''}">${on?'E'+(i+1)+' built':'E'+(i+1)}</text>`}
+const nr=ram().length,ns=S.mem.filter(m=>m.t==='ssd').length;
+o+=rect(hp,'hp'+(h&&h.t==='ram'?' lit':''))+lbl(hp,'Hippocampus',`${nr} active`);
+o+=rect(n.ssd,h&&h.t==='ssd'?'lit':'',true)+lbl(n.ssd,'SSD',`${ns} silent`);
+o+=rect(gp,'')+`<text x="${(gp[0]+gp[2])/2}" y="${gp[1]+20}" text-anchor="middle" class="t">Genome</text><text x="${(gp[0]+gp[2])/2}" y="${gp[1]+37}" text-anchor="middle" class="s">16 exons + codes</text>`;
+const used=new Set();ch.forEach(e=>exonsFor(1,e+1,0).forEach(x=>used.add(x)));
+const per=(gp[2]-gp[0]-20)/LIB>=9?LIB:8,bw=Math.min(12,(gp[2]-gp[0]-20)/per-3),bx=(gp[0]+gp[2])/2-(per*(bw+3)-3)/2;
+for(let i=0;i<LIB;i++){const c=i%per,r=Math.floor(i/per);o+=`<rect x="${bx+c*(bw+3)}" y="${gp[1]+48+r*(bw+4)}" width="${bw}" height="${bw}" rx="2" class="bead${used.has(i)?' on':''}"/>`}
+pts=[n.in,n.at,n.rt,n.ex,n.hip,n.out].map(r=>[(r[0]+r[2])/2,(r[1]+r[3])/2]);
+o+=`<circle id="tok" r="8" cx="${pts[0][0]}" cy="${pts[0][1]}" fill="var(--gen)" stroke="var(--bg)" stroke-width="2" opacity="0"/>`;
+svg.innerHTML=o}
+function anim(){cancelAnimationFrame(raf);if(reduce||pts.length<2)return;const t0=performance.now(),dur=1500,seg=pts.length-1;const step=now=>{const c=$('tok');if(!c)return;const t=Math.min(1,(now-t0)/dur),u=t*seg,i=Math.min(seg-1,Math.floor(u)),f=u-i;c.setAttribute('cx',pts[i][0]+(pts[i+1][0]-pts[i][0])*f);c.setAttribute('cy',pts[i][1]+(pts[i+1][1]-pts[i][1])*f);c.setAttribute('opacity',t<1?1:0);if(t<1)raf=requestAnimationFrame(step)};raf=requestAnimationFrame(step)}
+
+const strip=(v,c)=>{const n=v.length,w=100/n;return `<svg class="strip" viewBox="0 0 100 28" preserveAspectRatio="none" aria-hidden="true"><line x1="0" x2="100" y1="14" y2="14"/>${v.map((x,i)=>{const h=Math.max(Math.abs(x)*12,0.6);return `<rect x="${(i*w+w*0.14).toFixed(2)}" y="${(x>0?14-h:14).toFixed(2)}" width="${(w*0.72).toFixed(2)}" height="${h.toFixed(2)}" class="${c}"/>`}).join('')}</svg>`};
+function rGen(){const[l,e,b]=S.blk,ids=exonsFor(l,e,b),cs=coefFor(l,e,b),C=S.C;
+const raw=Array.from({length:C},(_,j)=>cs.reduce((a,c,p)=>a+c*lib[ids[p]][j],0)),mx=Math.max(...raw.map(Math.abs))||1,built=raw.map(v=>v/mx);
+$('gwhere').textContent=`Layer ${l}, expert ${e}, block ${b}`;
+$('lib').innerHTML=lib.map((v,i)=>{const at=ids.map((x,p)=>x===i?p+1:0).filter(Boolean);return `<div class="ex${at.length?' on':''}">e${i}${at.length?`<b>${at.join(',')}</b>`:''}${strip(v.slice(0,C),at.length?'g':'')}</div>`}).join('');
+$('recipe').innerHTML=ids.map((id,p)=>`<div class="rrow"><span class="code">${cs[p]<0?'−':'+'}${Math.abs(cs[p])} × e${id}</span>${strip(lib[id].slice(0,C),'g')}</div>`).join('');
+$('built').innerHTML=strip(built,'c')+`<p class="cap" style="margin-top:6px">${C} weights from ${S.P} codes of 4 bits (${4*S.P} bits) instead of ${16*C} bits in 16-bit form. Scaled for display.</p>`;
+const v=bpw();$('gstats').innerHTML=[['Stored per weight',v.toFixed(2)+' bits','codes plus one 16-bit scale per 128 weights'],['Smaller than 16-bit',(16/v).toFixed(1)+'×','same number of weights'],['Smaller than 4-bit',(Q4/v).toFixed(1)+'×','4-bit with its scales'],['Rebuild cost',`${S.P} multiply-add${S.P>1?'s':''}`,'per weight, done on the chip']].map(t=>`<div class="tile"><div class="k">${t[0]}</div><div class="v">${t[1]}</div><div class="s2">${t[2]}</div></div>`).join('')}
+function rRoute(){const w=words[S.ti],p=route(w),ch=topk(p,S.k),mx=Math.max(...p);$('rword').textContent=`“${w}”`;
+$('route').innerHTML=p.map((v,i)=>`<div class="row"><span>Expert ${i+1}</span><span class="bar"><i class="${ch.includes(i)?'g':''}" style="width:${(v/mx*100).toFixed(1)}%"></i></span><span class="num">${(v*100).toFixed(0)}%${ch.includes(i)?', built':''}</span></div>`).join('');
+const f=0.3+0.7*S.k/E,b=bpw(),rows=[['Dense, 16-bit',N*2,2*N],['Dense, 4-bit',N*Q4/8,2*N],[`Experts, 4-bit, top ${S.k}`,N*f*Q4/8,2*N*f],['Phantom',N*f*b/8,2*N*f*(1+S.P)]],top=rows[0][1];
+$('cost').innerHTML=rows.map(r=>{const tm=r[1]/BW*1e3,tc=r[2]/OPS*1e3,ph=r[0]==='Phantom';return `<tr><td>${ph?'<strong>Phantom</strong>':r[0]}</td><td class="wide"><span class="bar"><i class="${ph?'g':''}" style="width:${Math.max(0.6,r[1]/top*100).toFixed(1)}%"></i></span><span class="num">${fmtB(r[1])}</span></td><td class="num">${Math.max(tm,tc).toFixed(2)} ms</td><td>${tm>=tc?'memory':'compute'}</td></tr>`}).join('')}
+function rMem(){const col=t=>{const ms=S.mem.filter(m=>m.t===t);return ms.length?ms.map(m=>`<div class="m ${t}">${esc(m.x)}${t==='ctx'?'':`<span class="bar"><i class="${t==='ram'?'h':''}" style="width:${Math.round(m.s*100)}%"></i></span>`}</div>`).join(''):`<p class="empty">${t==='ram'?'No active memories.':t==='ssd'?'Nothing silent yet.':'Nothing consolidated yet.'}</p>`};
+$('mram').innerHTML=col('ram');$('mssd').innerHTML=col('ssd');$('mctx').innerHTML=col('ctx');$('nram').textContent=`${ram().length} of ${CAP} slots`;
+const sel=$('cue'),cur=sel.value;sel.innerHTML=S.mem.map((m,i)=>`<option value="${i}">${esc(m.x)}</option>`).join('');if(cur!==''&&S.mem[cur])sel.value=cur;
+$('log').textContent=S.log;
+if(S.last){const{cue,key,rows,hit}=S.last,cells=t=>Array.from({length:D},(_,j)=>`<span class="${t(j)}"></span>`).join('');
+$('rec').innerHTML=`<h3>Pattern completion</h3><p class="cap">Stored key: 6 of 64 cells on</p><div class="bits">${cells(j=>key.has(j)?'k':'')}</div><p class="cap">Cue: half of those cells, plus one wrong cell</p><div class="bits">${cells(j=>cue.has(j)?(key.has(j)?'q':'n'):'')}</div><h3 style="margin-top:12px">How well each memory matches the cue</h3>`+[...rows].sort((a,b)=>b.v-a.v).map(o=>`<div class="srow"><div class="l"><span>${esc(o.m.x)}</span><span class="tag">${o.m===hit?'recalled, ':''}${({ram:'RAM',ssd:'SSD',ctx:'cortex'})[o.m.t]}, ${Math.round(o.v*100)}%</span></div><span class="bar"><i class="${o.m===hit?'h':''}" style="width:${Math.max(0.6,o.v*100).toFixed(1)}%"></i></span></div>`).join('')}}
+function rFigs(){const w=words[S.ti],ch=topk(route(w),S.k).map(i=>i+1).sort((a,b)=>a-b),f=0.3+0.7*S.k/E,h=wordHit(w);
+const mem=h?[h.t==='ram'?'Recalled':h.t==='ctx'?'Known by cortex':'Silent on SSD',`“${esc(h.m.x)}”`]:['Nothing stored','no memory mentions this word'];
+$('figs').innerHTML=[['Word now',`“${esc(w)}”`,`word ${S.ti+1} of ${words.length}`],['Experts built',`${S.k} of ${E}`,`expert${ch.length>1?'s':''} ${list(ch)}`],['Read per word',fmtB(N*f*bpw()/8),`vs ${fmtB(2*N)} for dense 16-bit (estimate)`],['Memory',mem[0],mem[1]]].map(t=>`<div class="tile"><div class="k">${t[0]}</div><div class="v">${t[1]}</div><div class="s2">${t[2]}</div></div>`).join('');
+$('sent').innerHTML=words.map((x,i)=>`<span class="${i===S.ti?'cur':''}">${esc(x)}</span>`).join('')}
+function all(){draw();rGen();rRoute();rMem();rFigs()}
+
+["Neo the dog likes mangoes","The lab meets on Thursdays","Room 214 has the microscope","Mila's bike is red","The cat naps by the window"].forEach(store);
+S.mem[1].t='ctx';S.mem[2].t='ssd';S.mem[2].s=0.2;S.mem[0].s=0.6;S.mem[3].s=0.36;
+recall(0);
+S.log='Sample memories loaded: one has already fallen silent and one was consolidated during sleep. On the right, “Neo the dog likes mangoes” was just recalled from half a cue.';
+$('next').addEventListener('click',()=>{S.ti=(S.ti+1)%words.length;all();anim()});
+$('k').addEventListener('input',e=>{S.k=+e.target.value;$('kv').textContent=S.k;all()});
+$('P').addEventListener('input',e=>{S.P=+e.target.value;$('Pv').textContent=S.P;all()});
+$('C').addEventListener('change',e=>{S.C=+e.target.value;all()});
+$('pick').addEventListener('click',()=>{S.blk=[1+Math.floor(Math.random()*4),1+Math.floor(Math.random()*E),Math.floor(Math.random()*16)];rGen()});
+$('sform').addEventListener('submit',e=>{e.preventDefault();store($('fact').value);$('fact').value='';all()});
+$('tick').addEventListener('click',()=>{tick();all()});
+$('sleep').addEventListener('click',()=>{sleep();all()});
+$('recall').addEventListener('click',()=>{recall(+$('cue').value);all()});
+const ro=new ResizeObserver(()=>draw());ro.observe(box);
+all();
+}
+</script>
+</body>
+</html>
