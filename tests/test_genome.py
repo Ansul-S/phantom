@@ -7,7 +7,14 @@ import mlx.nn as nn
 import numpy as np
 import pytest
 
-from phantom.genome import Genome, GenomeConfig, GenomeLinear, exon_indices, mix32
+from phantom.genome import (
+    Genome,
+    GenomeConfig,
+    GenomeLinear,
+    exon_indices,
+    fit_genome_linear,
+    mix32,
+)
 
 
 def _pure_python_mix32(x: int) -> int:
@@ -140,6 +147,88 @@ def test_initial_weight_scale():
     layer = GenomeLinear(Genome(), in_features=512, out_features=256, layer_id=0)
     std = layer.build_matrix().std().item()
     assert std == pytest.approx(1 / math.sqrt(512), rel=0.2)
+
+
+
+def test_zero_coefficients_build_zero_matrix():
+    # Scales are floored above zero in float16, so empty groups give 0, not NaN.
+    layer = GenomeLinear(Genome(), in_features=64, out_features=4, layer_id=0)
+    layer.coeffs = mx.zeros_like(layer.coeffs)
+    layer.scales = layer._max_abs_scales(layer.coeffs)
+    assert layer.scales.astype(mx.float16).min().item() > 0
+    assert not mx.any(layer.build_matrix()).item()
+    assert not mx.any(layer.export()[0]).item()
+
+
+# --- least-squares fit ----------------------------------------------------------
+
+
+def _unrounded_matrix(layer: GenomeLinear) -> np.ndarray:
+    """Weights built from the unrounded fit in ``coeffs``."""
+    exons = np.array(layer.library)[np.array(layer.exon_indices)]
+    blocks = (np.array(layer.coeffs)[..., None] * exons).sum(axis=2)
+    return blocks.reshape(layer.out_features, layer.in_features)
+
+
+def test_fit_recovers_a_genome_layer_exactly():
+    cfg = GenomeConfig(library_size=64, block_size=16, exons_per_block=4, group_size=32, seed=5)
+    original = GenomeLinear(Genome(cfg), in_features=96, out_features=12, layer_id=7)
+
+    fitted = fit_genome_linear(Genome(cfg), original.build_matrix(), layer_id=7)
+
+    for actual, expected in zip(fitted.export(), original.export()):
+        np.testing.assert_array_equal(np.array(actual), np.array(expected))
+    np.testing.assert_allclose(
+        np.array(fitted.build_matrix()), np.array(original.build_matrix()), rtol=1e-5, atol=1e-6
+    )
+
+
+def test_fit_residual_is_orthogonal_to_the_block_exons():
+    cfg = GenomeConfig(library_size=32, block_size=8, exons_per_block=3, group_size=16, seed=1)
+    weight = np.random.default_rng(0).normal(size=(5, 32)).astype(np.float32)
+
+    layer = fit_genome_linear(Genome(cfg), weight, layer_id=0)
+
+    residual = (weight - _unrounded_matrix(layer)).reshape(5, -1, cfg.block_size)
+    exons = np.array(layer.library)[np.array(layer.exon_indices)]  # (5, 4, P, C)
+    np.testing.assert_allclose(np.einsum("obpc,obc->obp", exons, residual), 0, atol=1e-4)
+
+
+@pytest.mark.parametrize("exons_per_block", [8, 12])
+def test_fit_is_exact_before_rounding_when_exons_span_the_block(exons_per_block):
+    # P = C gives a unique fit; P > C gives the minimum-norm fit. Both are exact.
+    cfg = GenomeConfig(
+        library_size=32, block_size=8, exons_per_block=exons_per_block, group_size=16
+    )
+    weight = np.random.default_rng(1).normal(size=(6, 48)).astype(np.float32)
+
+    layer = fit_genome_linear(Genome(cfg), weight, layer_id=0)
+
+    np.testing.assert_allclose(_unrounded_matrix(layer), weight, atol=1e-4)
+    assert layer.coeffs.shape == (6, 48 // cfg.block_size, exons_per_block)
+    assert layer.scales.shape == (6, 48 // cfg.group_size)
+
+
+def test_fit_rounds_codes_with_max_abs_scales():
+    weight = np.random.default_rng(2).normal(size=(8, 128)).astype(np.float32)
+    layer = fit_genome_linear(Genome(), weight, layer_id=0)
+
+    codes, scales = layer.export()
+    assert codes.min().item() >= -8 and codes.max().item() <= 7
+    # The largest coefficient of each group lands on code_max (or -code_max).
+    assert np.all(np.abs(np.array(codes)).reshape(8, 2, -1).max(axis=-1) == 7)
+
+
+def test_fit_of_zero_weight_is_zero():
+    layer = fit_genome_linear(Genome(), np.zeros((4, 64), np.float32), layer_id=0)
+    assert not mx.any(layer.build_matrix()).item()
+
+
+def test_fit_rejects_bad_weight_shapes():
+    with pytest.raises(ValueError):
+        fit_genome_linear(Genome(), np.zeros(64, np.float32), layer_id=0)
+    with pytest.raises(ValueError):
+        fit_genome_linear(Genome(), np.zeros((4, 100), np.float32), layer_id=0)
 
 
 # --- validation ---------------------------------------------------------------

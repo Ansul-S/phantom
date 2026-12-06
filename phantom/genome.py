@@ -27,6 +27,10 @@ import numpy as np
 SCALE_BITS = 16
 """Scales are stored as float16."""
 
+MIN_SCALE = 2.0**-24
+"""Smallest positive float16. Scales are kept at or above it, so they stay
+nonzero after rounding to float16, even for a group of zero weights."""
+
 _MIX_A = np.uint32(0x7FEB352D)
 _MIX_B = np.uint32(0x846CA68B)
 _STEP_SALT = np.uint32(0x9E3779B9)
@@ -198,16 +202,20 @@ class GenomeLinear(nn.Module):
 
         # Var(w) = P * Var(c) * Var(L) with Var(L) = 1, so this gives Var(w) = 1 / in.
         std = 1.0 / math.sqrt(cfg.exons_per_block * in_features)
-        coeffs = mx.random.normal((out_features, n_col_blocks, cfg.exons_per_block)) * std
-        groups = coeffs.reshape(out_features, in_features // cfg.group_size, -1)
-        self.coeffs = coeffs
-        self.scales = mx.maximum(mx.abs(groups).max(axis=-1) / cfg.code_max, 1e-8)
+        self.coeffs = mx.random.normal((out_features, n_col_blocks, cfg.exons_per_block)) * std
+        self.scales = self._max_abs_scales(self.coeffs)
 
     def _extra_repr(self) -> str:
         return (
             f"in_features={self.in_features}, out_features={self.out_features}, "
             f"layer_id={self.layer_id}"
         )
+
+    def _max_abs_scales(self, coeffs: mx.array) -> mx.array:
+        """One scale per group that maps the largest ``|coeff|`` to ``code_max``."""
+        cfg = self._config
+        groups = coeffs.reshape(self.out_features, self.in_features // cfg.group_size, -1)
+        return mx.maximum(mx.abs(groups).max(axis=-1) / cfg.code_max, MIN_SCALE)
 
     def _block_scales(self) -> mx.array:
         """float16-rounded scales repeated per block, shape ``(out, in // C, 1)``."""
@@ -260,3 +268,34 @@ class GenomeLinear(nn.Module):
 
     def bits_per_weight(self) -> float:
         return self.stored_bits() / (self.in_features * self.out_features)
+
+
+def fit_genome_linear(
+    genome: Genome, weight: mx.array | np.ndarray, layer_id: int
+) -> GenomeLinear:
+    """Genome layer that approximates a dense weight matrix of shape ``(out, in)``.
+
+    The coefficients of each block are the least-squares fit of its ``C`` weights
+    on its ``P`` hashed exons; if the exons are linearly dependent (``P > C``),
+    the fit with the smallest norm is used. The scales then follow the layer's
+    own rule, one per group with the largest ``|coeff|`` mapped to ``code_max``.
+    ``build_matrix()`` and ``export()`` give the stored approximation, with the
+    coefficients rounded to ``code_bits`` integers; the unrounded fit stays in
+    ``coeffs``.
+
+    ``layer_id`` is registered in ``genome`` as for any genome layer.
+    """
+    w = np.asarray(weight, dtype=np.float64)
+    if w.ndim != 2:
+        raise ValueError(f"weight must have shape (out, in), got {w.shape}")
+    out_features, in_features = w.shape
+    layer = GenomeLinear(genome, in_features, out_features, layer_id)
+
+    library = np.asarray(genome.library, dtype=np.float64)
+    exons = library[np.asarray(layer.exon_indices)]  # (out, in // C, P, C)
+    blocks = w.reshape(out_features, -1, genome.config.block_size, 1)  # (out, in // C, C, 1)
+    coeffs = np.linalg.pinv(exons.swapaxes(-1, -2)) @ blocks  # (out, in // C, P, 1)
+
+    layer.coeffs = mx.array(coeffs[..., 0].astype(np.float32))
+    layer.scales = layer._max_abs_scales(layer.coeffs)
+    return layer
