@@ -241,6 +241,15 @@ class GenomeLinear(nn.Module):
         return q.astype(mx.int8), scales
 
     @property
+    def config(self) -> GenomeConfig:
+        return self._config
+
+    @property
+    def library(self) -> mx.array:
+        """The shared exon library, shape ``(library_size, C)``."""
+        return self._library
+
+    @property
     def exon_indices(self) -> mx.array:
         """Exon indices for every block, shape ``(out, in // C, P)``."""
         return self._indices
