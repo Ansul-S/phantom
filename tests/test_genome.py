@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 
 from phantom.genome import (
+    MIN_SCALE,
+    SCALE_RULES,
     Genome,
     GenomeConfig,
     GenomeLinear,
@@ -77,10 +79,11 @@ def test_hash_spreads_evenly_over_library():
 # --- layer --------------------------------------------------------------------
 
 
-def test_build_matrix_matches_formula():
+@pytest.mark.parametrize("scale_rule", SCALE_RULES)
+def test_build_matrix_matches_formula(scale_rule):
     cfg = GenomeConfig(library_size=8, block_size=4, exons_per_block=2, group_size=8, seed=11)
     genome = Genome(cfg)
-    layer = GenomeLinear(genome, in_features=16, out_features=3, layer_id=2)
+    layer = GenomeLinear(genome, in_features=16, out_features=3, layer_id=2, scale_rule=scale_rule)
 
     codes, scales = (np.array(a, dtype=np.float32) for a in layer.export())
     library = np.array(genome.library)
@@ -110,21 +113,84 @@ def test_forward_shape_and_value(batch_shape):
     )
 
 
-def test_only_codes_and_scales_are_trainable():
-    layer = GenomeLinear(Genome(), in_features=64, out_features=8, layer_id=0)
-    assert set(layer.trainable_parameters()) == {"coeffs", "scales"}
+TRAINABLE = {
+    "max_abs": {"coeffs"},
+    "learned": {"coeffs", "scales"},
+    "learned_log": {"coeffs", "log_scales"},
+}
 
 
-def test_gradients_reach_codes_and_scales():
-    layer = GenomeLinear(Genome(), in_features=128, out_features=32, layer_id=0)
+def _square_loss(model, inputs):
+    return (model(inputs) ** 2).mean()
+
+
+@pytest.mark.parametrize("scale_rule", SCALE_RULES)
+def test_trainable_parameters_follow_the_scale_rule(scale_rule):
+    layer = GenomeLinear(
+        Genome(), in_features=64, out_features=8, layer_id=0, scale_rule=scale_rule
+    )
+    assert set(layer.trainable_parameters()) == TRAINABLE[scale_rule]
+
+
+@pytest.mark.parametrize("scale_rule", SCALE_RULES)
+def test_gradients_reach_every_parameter(scale_rule):
+    layer = GenomeLinear(
+        Genome(), in_features=128, out_features=32, layer_id=0, scale_rule=scale_rule
+    )
     x = mx.random.normal((4, 128))
 
-    def loss_fn(model, inputs):
-        return (model(inputs) ** 2).mean()
+    _, grads = nn.value_and_grad(layer, _square_loss)(layer, x)
 
-    _, grads = nn.value_and_grad(layer, loss_fn)(layer, x)
-    assert mx.abs(grads["coeffs"]).sum().item() > 0
-    assert mx.abs(grads["scales"]).sum().item() > 0
+    assert set(grads) == TRAINABLE[scale_rule]
+    for grad in grads.values():
+        assert mx.all(mx.isfinite(grad)).item()
+        assert mx.abs(grad).sum().item() > 0
+
+
+def test_max_abs_rule_passes_the_gradient_straight_through():
+    layer = GenomeLinear(
+        Genome(), in_features=128, out_features=32, layer_id=0, scale_rule="max_abs"
+    )
+    x = mx.random.normal((4, 128))
+    exons = layer.library[layer.exon_indices]
+
+    _, grads = nn.value_and_grad(layer, _square_loss)(layer, x)
+
+    def loss_of_codes(codes):
+        weight = (codes[..., None] * exons).sum(axis=2).reshape(32, 128)
+        return ((x @ weight.T) ** 2).mean()
+
+    # The gradient of the loss at the rounded codes, applied unchanged to coeffs.
+    stored = layer._dequantized_codes()
+    expected = mx.grad(loss_of_codes)(stored)
+    np.testing.assert_allclose(np.array(grads["coeffs"]), np.array(expected), rtol=1e-5, atol=1e-7)
+
+
+@pytest.mark.parametrize("scale_rule", SCALE_RULES)
+def test_every_rule_starts_at_max_abs_scales(scale_rule):
+    mx.random.seed(3)
+    layer = GenomeLinear(
+        Genome(), in_features=128, out_features=16, layer_id=0, scale_rule=scale_rule
+    )
+    expected = layer._max_abs_scales(layer.coeffs).astype(mx.float16).astype(mx.float32)
+    np.testing.assert_allclose(np.array(layer.group_scales()), np.array(expected), rtol=1e-3)
+
+
+@pytest.mark.parametrize(
+    "scale_rule, name, value",
+    [("learned", "scales", 0.0), ("learned", "scales", -0.01), ("learned_log", "log_scales", -1e3)],
+)
+def test_learned_scales_stay_positive(scale_rule, name, value):
+    # Training can push a learned scale to zero or below; it must not give NaN.
+    layer = GenomeLinear(
+        Genome(), in_features=64, out_features=4, layer_id=0, scale_rule=scale_rule
+    )
+    setattr(layer, name, mx.full(getattr(layer, name).shape, value))
+
+    assert layer.group_scales().min().item() >= MIN_SCALE
+    assert mx.all(mx.isfinite(layer.build_matrix())).item()
+    codes, scales = layer.export()
+    assert scales.min().item() > 0 and mx.all(mx.isfinite(codes.astype(mx.float32))).item()
 
 
 def test_codes_are_signed_4_bit_integers():
@@ -134,11 +200,14 @@ def test_codes_are_signed_4_bit_integers():
     assert codes.min().item() >= -8 and codes.max().item() <= 7
 
 
-def test_bit_count_matches_formula():
+@pytest.mark.parametrize("scale_rule", SCALE_RULES)
+def test_bit_count_matches_formula(scale_rule):
     cfg = GenomeConfig(block_size=16, exons_per_block=4, group_size=64)
     assert cfg.bits_per_weight == pytest.approx(4 * 4 / 16 + 16 / 64)  # 1.25
 
-    layer = GenomeLinear(Genome(cfg), in_features=256, out_features=48, layer_id=0)
+    layer = GenomeLinear(
+        Genome(cfg), in_features=256, out_features=48, layer_id=0, scale_rule=scale_rule
+    )
     assert layer.stored_bits() == 256 * 48 * cfg.bits_per_weight
     assert layer.bits_per_weight() == pytest.approx(1.25)
 
@@ -149,13 +218,11 @@ def test_initial_weight_scale():
     assert std == pytest.approx(1 / math.sqrt(512), rel=0.2)
 
 
-
 def test_zero_coefficients_build_zero_matrix():
     # Scales are floored above zero in float16, so empty groups give 0, not NaN.
     layer = GenomeLinear(Genome(), in_features=64, out_features=4, layer_id=0)
     layer.coeffs = mx.zeros_like(layer.coeffs)
-    layer.scales = layer._max_abs_scales(layer.coeffs)
-    assert layer.scales.astype(mx.float16).min().item() > 0
+    assert layer.group_scales().astype(mx.float16).min().item() > 0
     assert not mx.any(layer.build_matrix()).item()
     assert not mx.any(layer.export()[0]).item()
 
@@ -206,7 +273,7 @@ def test_fit_is_exact_before_rounding_when_exons_span_the_block(exons_per_block)
 
     np.testing.assert_allclose(_unrounded_matrix(layer), weight, atol=1e-4)
     assert layer.coeffs.shape == (6, 48 // cfg.block_size, exons_per_block)
-    assert layer.scales.shape == (6, 48 // cfg.group_size)
+    assert layer.group_scales().shape == (6, 48 // cfg.group_size)
 
 
 def test_fit_rounds_codes_with_max_abs_scales():
@@ -261,3 +328,14 @@ def test_layer_id_cannot_be_reused():
     GenomeLinear(genome, in_features=64, out_features=8, layer_id=0)
     with pytest.raises(ValueError):
         GenomeLinear(genome, in_features=64, out_features=8, layer_id=0)
+
+
+def test_default_scale_rule_is_max_abs():
+    layer = GenomeLinear(Genome(), in_features=64, out_features=8, layer_id=0)
+    assert layer.scale_rule == "max_abs"
+    assert set(layer.trainable_parameters()) == TRAINABLE["max_abs"]
+
+
+def test_unknown_scale_rule_is_rejected():
+    with pytest.raises(ValueError):
+        GenomeLinear(Genome(), in_features=64, out_features=8, layer_id=0, scale_rule="mean")
