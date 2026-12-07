@@ -321,6 +321,8 @@ language models that see each fact about 1,000 times; here each fact is seen
   supply that difference.
 - Before Phase 2, the two changes named in the proposal can be tested on this
   same bench: lower-precision genome codes, and a learnable library.
+  Lower-precision codes were tested next; see
+  [Phase 1: genome with ternary and sign codes](phase1-code-formats.md).
 - Trained ternary is the strongest baseline at this size. Phase 2 comparisons
   include it.
 
