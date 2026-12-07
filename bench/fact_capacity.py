@@ -34,7 +34,8 @@ the group size (64), and the comparison uses knowledge per stored bit.
   scratch (BitNet b1.58 style), counted at the packing limit ``log2 3`` bits.
 * ``trained sign``: 1-bit :func:`phantom.rtn.symmetric_rtn` codes trained from
   scratch, the same bits per weight and width as genome ``P=4 C=16``.
-* ``genome P=… C=…``: :class:`phantom.genome.GenomeLinear` trained from scratch.
+* ``genome P=… C=…``: :class:`phantom.genome.GenomeLinear` trained from scratch,
+  with 4-bit integer codes.
 
 All methods train with the same steps, batches and facts. Each method's
 learning rate is the best of a small grid on the middle fact count, seed 0;
@@ -179,9 +180,14 @@ def qat_method(name: str, train_rule: Rule, eval_rule: Rule | None = None) -> Me
     return Method(name, BASELINE, (eval_rule or train_rule)[1], build, eval_rule)
 
 
-def genome_method(exons_per_block: int, block_size: int, scale_rule: str | None = None) -> Method:
-    """A genome configuration; ``scale_rule`` defaults to the layer's own default."""
-    rule = {} if scale_rule is None else {"scale_rule": scale_rule}
+def genome_method(
+    exons_per_block: int,
+    block_size: int,
+    scale_rule: str | None = None,
+    code_format: str = "int",
+) -> Method:
+    """A genome configuration with ``CODE_BITS``-bit integer codes, or ternary or
+    sign codes (``code_format``); ``scale_rule`` defaults to the format's default."""
 
     def config(seed: int) -> GenomeConfig:
         return GenomeConfig(
@@ -191,32 +197,41 @@ def genome_method(exons_per_block: int, block_size: int, scale_rule: str | None 
             group_size=GROUP_SIZE,
             code_bits=CODE_BITS,
             seed=seed,
+            code_format=code_format,
         )
 
     def build(width: int, seed: int) -> FactModel:
         genome = Genome(config(seed))
         return FactModel(
-            GenomeLinear(genome, INPUT_DIM, width, layer_id=0, **rule),
-            GenomeLinear(genome, width, VALUES, layer_id=1, **rule),
+            GenomeLinear(genome, INPUT_DIM, width, layer_id=0, scale_rule=scale_rule),
+            GenomeLinear(genome, width, VALUES, layer_id=1, scale_rule=scale_rule),
         )
 
-    suffix = "" if scale_rule is None else f", {scale_rule}"
+    name = f"genome P={exons_per_block} C={block_size}"
+    if code_format != "int":
+        name += f" {code_format}"
+    if scale_rule is not None:
+        name += f", {scale_rule}"
     return Method(
-        f"genome P={exons_per_block} C={block_size}{suffix}",
+        name,
         GENOME,
         config(0).bits_per_weight,
         build,
     )
 
 
-def all_methods() -> list[Method]:
+def baseline_methods() -> list[Method]:
+    """The four baselines, each built fresh."""
     return [
         qat_method("dense fp16", FLOAT16),
         qat_method("dense → RTN 4-bit", FLOAT16, SYMMETRIC_4),
         qat_method("trained ternary", TERNARY),
         qat_method("trained sign (1-bit)", SIGN),
-        *(genome_method(p, c) for p, c in GENOME_SHAPES),
     ]
+
+
+def all_methods() -> list[Method]:
+    return [*baseline_methods(), *(genome_method(p, c) for p, c in GENOME_SHAPES)]
 
 
 def hidden_width(bits_per_weight: float, budget_bits: int) -> int:
@@ -603,8 +618,11 @@ def progress_table(runs: Sequence[Run], methods: Sequence[Method], epochs: int) 
 # --- main ------------------------------------------------------------------------------
 
 
-def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+def parse_args(
+    argv: Sequence[str] | None = None, description: str | None = None
+) -> argparse.Namespace:
+    """Command-line settings; ``description`` defaults to this module's summary."""
+    parser = argparse.ArgumentParser(description=description or __doc__.split("\n\n")[0])
     parser.add_argument("--seeds", type=int, default=3)
     parser.add_argument("--epochs", type=int, default=EPOCHS)
     parser.add_argument(
@@ -624,10 +642,26 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return args
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = parse_args(argv)
+@dataclass(frozen=True)
+class CheckResult:
+    """Everything a capacity check measured."""
+
+    counts: list[int]
+    """Fact counts trained."""
+    sweep_count: int
+    """Fact count of the learning-rate sweep."""
+    sweep: list[Run]
+    rates: dict[str, float]
+    """Selected learning rate per method name."""
+    runs: list[Run]
+    """One run per seed, fact count and method, with the selected rate."""
+    capacities: list[Capacity]
+    seconds: float
+
+
+def run_check(methods: Sequence[Method], args: argparse.Namespace) -> CheckResult:
+    """Select a learning rate per method, then train every seed and fact count."""
     started = time.perf_counter()
-    methods = all_methods()
     counts = [round(BUDGET_BITS * f / math.log2(VALUES)) for f in args.fractions]
     sweep_count = counts[len(counts) // 2]
     train = partial(train_and_measure, epochs=args.epochs, budget_bits=BUDGET_BITS)
@@ -661,8 +695,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                 runs.append(run)
 
     caps = capacities(runs, methods)
+    return CheckResult(counts, sweep_count, sweep, rates, runs, caps, time.perf_counter() - started)
+
+
+def print_report(
+    title: str,
+    methods: Sequence[Method],
+    result: CheckResult,
+    args: argparse.Namespace,
+    genome_codes: str = f"{CODE_BITS}-bit codes",
+) -> None:
+    """Print the standard report of a capacity check as Markdown."""
+    counts, sweep_count, runs = result.counts, result.sweep_count, result.runs
     info = mx.device_info()
-    print("# Random-fact capacity check\n")
+    print(f"# {title}\n")
     print(f"- Date: {datetime.date.today().isoformat()}")
     print(f"- Device: {info['device_name']}, {info['memory_size'] / 2**30:.0f} GB")
     print(f"- MLX {mx.__version__}, NumPy {np.__version__}")
@@ -677,23 +723,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         f"from {', '.join(f'{lr:g}' for lr in args.rates)} on {sweep_count:,} facts, seed 0"
     )
     print(
-        f"- Genome: library {LIBRARY_SIZE}, {CODE_BITS}-bit codes, group size {GROUP_SIZE}, "
+        f"- Genome: library {LIBRARY_SIZE}, {genome_codes}, group size {GROUP_SIZE}, "
         "genome seed = run seed"
     )
     print("- Values are the mean (range) over seeds")
-    print(f"- Run time: {time.perf_counter() - started:.0f} s")
+    print(f"- Run time: {result.seconds:.0f} s")
     print("\n## Methods at equal stored size\n")
-    print("\n".join(methods_table(methods, runs, rates)))
+    print("\n".join(methods_table(methods, runs, result.rates)))
     print(f"\n## Learning-rate sweep: knowledge bits (accuracy), {sweep_count:,} facts, seed 0\n")
-    print("\n".join(sweep_table(sweep, args.rates)))
+    print("\n".join(sweep_table(result.sweep, args.rates)))
     print("\n## Knowledge by fact count\n")
     print("\n".join(results_table(runs, methods)))
     print("\n## Capacity\n")
-    print("\n".join(capacity_table(caps, runs)))
+    print("\n".join(capacity_table(result.capacities, runs)))
     print("\n## Genome against each baseline, capacity per stored bit\n")
-    print("\n".join(comparison_table(caps)))
+    print("\n".join(comparison_table(result.capacities)))
     print("\n## Training progress: knowledge bits\n")
     print("\n".join(progress_table(runs, methods, args.epochs)))
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    methods = all_methods()
+    print_report("Random-fact capacity check", methods, run_check(methods, args), args)
     return 0
 
 
