@@ -9,7 +9,9 @@ import pytest
 
 from phantom.genome import (
     MIN_SCALE,
+    SCALE_BITS,
     SCALE_RULES,
+    TERNARY_CODE_BITS,
     Genome,
     GenomeConfig,
     GenomeLinear,
@@ -17,6 +19,13 @@ from phantom.genome import (
     fit_genome_linear,
     mix32,
 )
+from phantom.rtn import symmetric_rtn, ternary_rtn
+
+FORMAT_RULES = [(code_format, rule) for code_format, rules in SCALE_RULES.items() for rule in rules]
+"""Every allowed (code format, scale rule) pair."""
+
+DERIVED_RULES = [("int", "max_abs"), ("ternary", "mean_abs"), ("sign", "mean_abs")]
+"""Pairs whose scales are derived from the coefficients in every forward pass."""
 
 
 def _pure_python_mix32(x: int) -> int:
@@ -79,9 +88,16 @@ def test_hash_spreads_evenly_over_library():
 # --- layer --------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("scale_rule", SCALE_RULES)
-def test_build_matrix_matches_formula(scale_rule):
-    cfg = GenomeConfig(library_size=8, block_size=4, exons_per_block=2, group_size=8, seed=11)
+@pytest.mark.parametrize("code_format, scale_rule", FORMAT_RULES)
+def test_build_matrix_matches_formula(code_format, scale_rule):
+    cfg = GenomeConfig(
+        library_size=8,
+        block_size=4,
+        exons_per_block=2,
+        group_size=8,
+        seed=11,
+        code_format=code_format,
+    )
     genome = Genome(cfg)
     layer = GenomeLinear(genome, in_features=16, out_features=3, layer_id=2, scale_rule=scale_rule)
 
@@ -115,6 +131,7 @@ def test_forward_shape_and_value(batch_shape):
 
 TRAINABLE = {
     "max_abs": {"coeffs"},
+    "mean_abs": {"coeffs"},
     "learned": {"coeffs", "scales"},
     "learned_log": {"coeffs", "log_scales"},
 }
@@ -124,18 +141,18 @@ def _square_loss(model, inputs):
     return (model(inputs) ** 2).mean()
 
 
-@pytest.mark.parametrize("scale_rule", SCALE_RULES)
-def test_trainable_parameters_follow_the_scale_rule(scale_rule):
-    layer = GenomeLinear(
-        Genome(), in_features=64, out_features=8, layer_id=0, scale_rule=scale_rule
-    )
+@pytest.mark.parametrize("code_format, scale_rule", FORMAT_RULES)
+def test_trainable_parameters_follow_the_scale_rule(code_format, scale_rule):
+    genome = Genome(GenomeConfig(code_format=code_format))
+    layer = GenomeLinear(genome, in_features=64, out_features=8, layer_id=0, scale_rule=scale_rule)
     assert set(layer.trainable_parameters()) == TRAINABLE[scale_rule]
 
 
-@pytest.mark.parametrize("scale_rule", SCALE_RULES)
-def test_gradients_reach_every_parameter(scale_rule):
+@pytest.mark.parametrize("code_format, scale_rule", FORMAT_RULES)
+def test_gradients_reach_every_parameter(code_format, scale_rule):
+    genome = Genome(GenomeConfig(code_format=code_format))
     layer = GenomeLinear(
-        Genome(), in_features=128, out_features=32, layer_id=0, scale_rule=scale_rule
+        genome, in_features=128, out_features=32, layer_id=0, scale_rule=scale_rule
     )
     x = mx.random.normal((4, 128))
 
@@ -147,9 +164,11 @@ def test_gradients_reach_every_parameter(scale_rule):
         assert mx.abs(grad).sum().item() > 0
 
 
-def test_max_abs_rule_passes_the_gradient_straight_through():
+@pytest.mark.parametrize("code_format, scale_rule", DERIVED_RULES)
+def test_derived_rules_pass_the_gradient_straight_through(code_format, scale_rule):
+    genome = Genome(GenomeConfig(code_format=code_format))
     layer = GenomeLinear(
-        Genome(), in_features=128, out_features=32, layer_id=0, scale_rule="max_abs"
+        genome, in_features=128, out_features=32, layer_id=0, scale_rule=scale_rule
     )
     x = mx.random.normal((4, 128))
     exons = layer.library[layer.exon_indices]
@@ -166,8 +185,8 @@ def test_max_abs_rule_passes_the_gradient_straight_through():
     np.testing.assert_allclose(np.array(grads["coeffs"]), np.array(expected), rtol=1e-5, atol=1e-7)
 
 
-@pytest.mark.parametrize("scale_rule", SCALE_RULES)
-def test_every_rule_starts_at_max_abs_scales(scale_rule):
+@pytest.mark.parametrize("scale_rule", SCALE_RULES["int"])
+def test_every_int_rule_starts_at_max_abs_scales(scale_rule):
     mx.random.seed(3)
     layer = GenomeLinear(
         Genome(), in_features=128, out_features=16, layer_id=0, scale_rule=scale_rule
@@ -200,7 +219,7 @@ def test_codes_are_signed_4_bit_integers():
     assert codes.min().item() >= -8 and codes.max().item() <= 7
 
 
-@pytest.mark.parametrize("scale_rule", SCALE_RULES)
+@pytest.mark.parametrize("scale_rule", SCALE_RULES["int"])
 def test_bit_count_matches_formula(scale_rule):
     cfg = GenomeConfig(block_size=16, exons_per_block=4, group_size=64)
     assert cfg.bits_per_weight == pytest.approx(4 * 4 / 16 + 16 / 64)  # 1.25
@@ -225,6 +244,95 @@ def test_zero_coefficients_build_zero_matrix():
     assert layer.group_scales().astype(mx.float16).min().item() > 0
     assert not mx.any(layer.build_matrix()).item()
     assert not mx.any(layer.export()[0]).item()
+
+
+# --- code formats -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "code_format, exons_per_block, bits_per_code, bits_per_weight",
+    [
+        ("int", 4, 4.0, 4 * 4 / 16 + 16 / 64),
+        ("ternary", 10, TERNARY_CODE_BITS, 10 * math.log2(3) / 16 + 16 / 64),
+        ("sign", 16, 1.0, 16 / 16 + 16 / 64),
+    ],
+)
+def test_bits_per_code_and_weight(code_format, exons_per_block, bits_per_code, bits_per_weight):
+    cfg = GenomeConfig(
+        block_size=16, exons_per_block=exons_per_block, group_size=64, code_format=code_format
+    )
+    assert cfg.bits_per_code == pytest.approx(bits_per_code)
+    assert cfg.bits_per_weight == pytest.approx(bits_per_weight)
+
+    layer = GenomeLinear(Genome(cfg), in_features=256, out_features=48, layer_id=0)
+    assert layer.stored_bits() == pytest.approx(256 * 48 * bits_per_weight)
+
+
+def test_ternary_stored_bits_count_log2_3_per_code():
+    cfg = GenomeConfig(block_size=16, exons_per_block=10, group_size=64, code_format="ternary")
+    layer = GenomeLinear(Genome(cfg), in_features=128, out_features=8, layer_id=0)
+    codes = 8 * (128 // 16) * 10
+    groups = 8 * 128 // 64
+    assert isinstance(layer.stored_bits(), float)
+    assert layer.stored_bits() == pytest.approx(codes * math.log2(3) + groups * SCALE_BITS)
+
+
+@pytest.mark.parametrize("code_format, default", DERIVED_RULES)
+def test_default_scale_rule_follows_the_code_format(code_format, default):
+    genome = Genome(GenomeConfig(code_format=code_format))
+    layer = GenomeLinear(genome, in_features=64, out_features=8, layer_id=0)
+    assert layer.scale_rule == default == SCALE_RULES[code_format][0]
+
+
+@pytest.mark.parametrize(
+    "code_format, scale_rule",
+    [("sign", "max_abs"), ("int", "mean_abs"), ("ternary", "learned"), ("ternary", "learned_log")],
+)
+def test_scale_rule_must_suit_the_code_format(code_format, scale_rule):
+    genome = Genome(GenomeConfig(code_format=code_format))
+    with pytest.raises(ValueError):
+        GenomeLinear(genome, in_features=64, out_features=8, layer_id=0, scale_rule=scale_rule)
+
+
+@pytest.mark.parametrize(
+    "code_format, exons_per_block, quantize",
+    [
+        ("int", 4, lambda w, g: symmetric_rtn(w, bits=4, group_size=g)),
+        ("ternary", 10, lambda w, g: ternary_rtn(w, group_size=g)),
+        ("sign", 16, lambda w, g: symmetric_rtn(w, bits=1, group_size=g)),
+    ],
+    ids=["int4-symmetric", "ternary", "sign"],
+)
+def test_codes_match_the_baseline_quantizer(code_format, exons_per_block, quantize):
+    # The genome rounds its coefficients exactly as the trained baselines round
+    # their weights: same codes, same scale rule, one scale per group.
+    cfg = GenomeConfig(
+        block_size=16, exons_per_block=exons_per_block, group_size=64, code_format=code_format
+    )
+    mx.random.seed(5)
+    layer = GenomeLinear(Genome(cfg), in_features=256, out_features=12, layer_id=0)
+    flat = (layer.out_features, -1)
+    group_codes = cfg.blocks_per_group * exons_per_block
+
+    expected = quantize(layer.coeffs.reshape(flat), group_codes)
+
+    np.testing.assert_allclose(
+        np.array(layer._dequantized_codes().reshape(flat)), np.array(expected), rtol=1e-6, atol=1e-7
+    )
+    codes, scales = layer.export()
+    per_code_scale = np.repeat(np.array(scales, dtype=np.float32), group_codes, axis=1)
+    np.testing.assert_array_equal(
+        np.array(codes.reshape(flat), dtype=np.float32), np.array(expected) / per_code_scale
+    )
+
+
+@pytest.mark.parametrize("code_format, values", [("ternary", {-1, 0, 1}), ("sign", {-1, 1})])
+def test_exported_codes_use_the_format_values(code_format, values):
+    cfg = GenomeConfig(block_size=16, exons_per_block=8, group_size=64, code_format=code_format)
+    layer = GenomeLinear(Genome(cfg), in_features=256, out_features=32, layer_id=0)
+    codes, scales = layer.export()
+    assert codes.dtype == mx.int8 and scales.dtype == mx.float16
+    assert set(np.unique(np.array(codes)).tolist()) == values
 
 
 # --- least-squares fit ----------------------------------------------------------
@@ -311,6 +419,7 @@ def test_fit_rejects_bad_weight_shapes():
         {"block_size": 16, "group_size": 24},
         {"code_bits": 1},
         {"seed": -1},
+        {"code_format": "int4"},
     ],
 )
 def test_invalid_config_is_rejected(kwargs):

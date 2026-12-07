@@ -67,7 +67,7 @@ def run_trials(count: int, epochs: int) -> list[Trial]:
     facts = make_facts(count, 0)
     trials = []
     for p, c in GENOME_SHAPES:
-        for rule in SCALE_RULES:
+        for rule in SCALE_RULES["int"]:
             method = genome_method(p, c, rule)
             for lr in LEARNING_RATES:
                 try:
@@ -92,7 +92,7 @@ def trials_table(trials: Sequence[Trial]) -> list[str]:
         "|---|---|" + "---:|" * len(LEARNING_RATES) + "---:|",
     ]
     for p, c in GENOME_SHAPES:
-        for rule in SCALE_RULES:
+        for rule in SCALE_RULES["int"]:
             top = best(trials, (p, c), rule)
             cells = []
             for lr in LEARNING_RATES:
@@ -114,7 +114,8 @@ def trials_table(trials: Sequence[Trial]) -> list[str]:
 
 def selection_table(trials: Sequence[Trial]) -> tuple[list[str], str]:
     totals = {
-        rule: sum(best(trials, shape, rule).bits for shape in GENOME_SHAPES) for rule in SCALE_RULES
+        rule: sum(best(trials, shape, rule).bits for shape in GENOME_SHAPES)
+        for rule in SCALE_RULES["int"]
     }
     winner = max(totals, key=totals.get)
     header = " | ".join(f"P={p} C={c}" for p, c in GENOME_SHAPES)
@@ -122,7 +123,7 @@ def selection_table(trials: Sequence[Trial]) -> tuple[list[str], str]:
         f"| Scale rule | {header} | Total | Selected |",
         "|---|" + "---:|" * len(GENOME_SHAPES) + "---:|---|",
     ]
-    for rule in SCALE_RULES:
+    for rule in SCALE_RULES["int"]:
         cells = " | ".join(f"{best(trials, shape, rule).bits:,.0f}" for shape in GENOME_SHAPES)
         mark = "yes" if rule == winner else ""
         lines.append(f"| {rule} | {cells} | {totals[rule]:,.0f} | {mark} |")

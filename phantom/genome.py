@@ -8,8 +8,9 @@ Every block of ``C`` consecutive weights in a row of a weight matrix is built as
   one seed and shared by every layer and expert of a model, so it is not stored.
 * ``h`` is a fixed integer hash that picks ``P`` distinct exons for each block.
   It is computed, not stored.
-* ``c`` holds ``P`` low-bit integer codes per block, with one float16 scale per
-  group of ``group_size`` weights. Codes and scales are the only stored state.
+* ``c`` holds ``P`` low-bit codes per block, with one float16 scale per group of
+  ``group_size`` weights. Codes and scales are the only stored state. The codes
+  are signed integers, ternary (-1, 0, 1) or signs (-1, 1); see ``code_format``.
 
 This module is the reference implementation. It builds the full matrix with
 plain MLX operations, and fused kernels are tested against it.
@@ -26,6 +27,13 @@ import numpy as np
 
 SCALE_BITS = 16
 """Scales are stored as float16."""
+
+TERNARY_CODE_BITS = math.log2(3)
+"""Bits per ternary code at the packing limit. Real packings come close, for
+example 5 codes per byte (1.6 bits)."""
+
+CODE_FORMATS = ("int", "ternary", "sign")
+"""Code formats of a :class:`GenomeConfig`; see its ``code_format``."""
 
 MIN_SCALE = 2.0**-24
 """Smallest positive float16. Scales are kept at or above it, so they stay
@@ -45,8 +53,13 @@ class GenomeConfig:
         block_size: Weights per block (``C``).
         exons_per_block: Exons mixed into each block (``P``).
         group_size: Weights that share one scale. A multiple of ``block_size``.
-        code_bits: Bits per code. Codes are signed integers.
+        code_bits: Bits per code for ``code_format="int"``; other formats ignore it.
         seed: Seed for the exon library and the hash.
+        code_format: How codes are stored:
+
+            * ``"int"``: signed ``code_bits``-bit integers;
+            * ``"ternary"``: -1, 0 or 1, counted at ``log2 3`` bits per code;
+            * ``"sign"``: -1 or 1, one bit per code.
     """
 
     library_size: int = 256
@@ -55,6 +68,7 @@ class GenomeConfig:
     group_size: int = 64
     code_bits: int = 4
     seed: int = 0
+    code_format: str = "int"
 
     def __post_init__(self) -> None:
         lib = self.library_size
@@ -76,14 +90,29 @@ class GenomeConfig:
             raise ValueError(f"code_bits must be in [2, 8], got {self.code_bits}")
         if not 0 <= self.seed < 2**32:
             raise ValueError(f"seed must fit in 32 bits, got {self.seed}")
+        if self.code_format not in CODE_FORMATS:
+            raise ValueError(f"code_format must be one of {CODE_FORMATS}, got {self.code_format!r}")
 
     @property
     def code_min(self) -> int:
+        if self.code_format != "int":
+            return -1
         return -(1 << (self.code_bits - 1))
 
     @property
     def code_max(self) -> int:
+        if self.code_format != "int":
+            return 1
         return (1 << (self.code_bits - 1)) - 1
+
+    @property
+    def bits_per_code(self) -> float:
+        """Stored bits per code."""
+        if self.code_format == "ternary":
+            return TERNARY_CODE_BITS
+        if self.code_format == "sign":
+            return 1.0
+        return float(self.code_bits)
 
     @property
     def blocks_per_group(self) -> int:
@@ -92,7 +121,7 @@ class GenomeConfig:
     @property
     def bits_per_weight(self) -> float:
         """Stored bits per weight: codes plus scales. The library costs nothing."""
-        codes = self.code_bits * self.exons_per_block / self.block_size
+        codes = self.bits_per_code * self.exons_per_block / self.block_size
         return codes + SCALE_BITS / self.group_size
 
 
@@ -165,8 +194,13 @@ class Genome:
         return exon_indices(cfg.seed, layer_id, n_blocks, cfg.library_size, cfg.exons_per_block)
 
 
-SCALE_RULES = ("max_abs", "learned", "learned_log")
-"""How a :class:`GenomeLinear` sets its group scales; see its ``scale_rule``."""
+SCALE_RULES = {
+    "int": ("max_abs", "learned", "learned_log"),
+    "ternary": ("mean_abs",),
+    "sign": ("mean_abs",),
+}
+"""Scale rules each code format allows; the first is its default. See the
+``scale_rule`` of :class:`GenomeLinear`."""
 
 
 class GenomeLinear(nn.Module):
@@ -174,22 +208,29 @@ class GenomeLinear(nn.Module):
 
     Trainable parameters:
         coeffs: Latent code values, shape ``(out, in // C, P)``. The forward pass
-            rounds them to ``code_bits`` integers with a straight-through estimator.
+            rounds them to the codes of ``code_format`` with a straight-through
+            estimator.
         scales or log_scales: One per group, shape ``(out, in // group_size)``,
             depending on ``scale_rule``.
 
     ``scale_rule`` sets the scale of each group, which is always rounded to
-    float16 and kept at or above ``MIN_SCALE``, as stored:
+    float16 and kept at or above ``MIN_SCALE``, as stored. ``None`` selects the
+    default of the code format, the first of ``SCALE_RULES[code_format]``.
 
-    * ``"max_abs"`` (default): derived from the coefficients in every forward
-      pass, so that the largest ``|coeff|`` of the group maps to ``code_max``.
-      Nothing extra is trained, and the gradient passes straight through the
-      whole rounding. It trained best from scratch in
+    * ``"max_abs"`` (default for ``"int"``): derived from the coefficients in
+      every forward pass, so that the largest ``|coeff|`` of the group maps to
+      ``code_max``. Nothing extra is trained, and the gradient passes straight
+      through the whole rounding. It trained best from scratch in
       ``bench/genome_scale_rules.py``.
-    * ``"learned"``: a trainable ``scales`` parameter, started at the max-abs
-      value; its gradient follows the rounding error, as in LSQ.
-    * ``"learned_log"``: as ``"learned"``, but the parameter is ``log_scales``,
-      so a scale cannot reach zero or change sign.
+    * ``"learned"`` (``"int"`` only): a trainable ``scales`` parameter, started
+      at the max-abs value; its gradient follows the rounding error, as in LSQ.
+    * ``"learned_log"`` (``"int"`` only): as ``"learned"``, but the parameter
+      is ``log_scales``, so a scale cannot reach zero or change sign.
+    * ``"mean_abs"`` (``"ternary"`` and ``"sign"``): derived like ``"max_abs"``,
+      but the scale is the mean ``|coeff|`` of the group. Ternary codes are then
+      ``round(clip(coeff / scale, -1, 1))`` and sign codes are the signs of the
+      coefficients, as :func:`phantom.rtn.ternary_rtn` and 1-bit
+      :func:`phantom.rtn.symmetric_rtn` round a weight matrix.
 
     The exon library and the exon indices are fixed, not parameters.
     """
@@ -200,12 +241,18 @@ class GenomeLinear(nn.Module):
         in_features: int,
         out_features: int,
         layer_id: int,
-        scale_rule: str = "max_abs",
+        scale_rule: str | None = None,
     ) -> None:
         super().__init__()
         cfg = genome.config
-        if scale_rule not in SCALE_RULES:
-            raise ValueError(f"scale_rule must be one of {SCALE_RULES}, got {scale_rule!r}")
+        allowed = SCALE_RULES[cfg.code_format]
+        if scale_rule is None:
+            scale_rule = allowed[0]
+        if scale_rule not in allowed:
+            raise ValueError(
+                f"scale_rule for {cfg.code_format!r} codes must be one of {allowed}, "
+                f"got {scale_rule!r}"
+            )
         if in_features % cfg.group_size:
             raise ValueError(
                 f"in_features ({in_features}) must be a multiple of "
@@ -233,28 +280,37 @@ class GenomeLinear(nn.Module):
     def _extra_repr(self) -> str:
         return (
             f"in_features={self.in_features}, out_features={self.out_features}, "
-            f"layer_id={self.layer_id}, scale_rule={self.scale_rule}"
+            f"layer_id={self.layer_id}, code_format={self._config.code_format}, "
+            f"scale_rule={self.scale_rule}"
         )
 
     def reset_scales(self) -> None:
         """Set any learned scales to the max-abs scales of the current coefficients."""
-        scales = self._max_abs_scales(self.coeffs)
         if self.scale_rule == "learned":
-            self.scales = scales
+            self.scales = self._max_abs_scales(self.coeffs)
         elif self.scale_rule == "learned_log":
-            self.log_scales = mx.log(scales)
+            self.log_scales = mx.log(self._max_abs_scales(self.coeffs))
+
+    def _groups(self, coeffs: mx.array) -> mx.array:
+        """Coefficients by scale group, shape ``(out, in // group_size, codes per group)``."""
+        return coeffs.reshape(self.out_features, self.in_features // self._config.group_size, -1)
 
     def _max_abs_scales(self, coeffs: mx.array) -> mx.array:
         """One scale per group that maps the largest ``|coeff|`` to ``code_max``."""
-        cfg = self._config
-        groups = coeffs.reshape(self.out_features, self.in_features // cfg.group_size, -1)
-        return mx.maximum(mx.abs(groups).max(axis=-1) / cfg.code_max, MIN_SCALE)
+        scales = mx.abs(self._groups(coeffs)).max(axis=-1) / self._config.code_max
+        return mx.maximum(scales, MIN_SCALE)
+
+    def _mean_abs_scales(self, coeffs: mx.array) -> mx.array:
+        """One scale per group: the mean ``|coeff|`` of the group."""
+        return mx.maximum(mx.abs(self._groups(coeffs)).mean(axis=-1), MIN_SCALE)
 
     def group_scales(self) -> mx.array:
         """Scales in use, as stored: rounded to float16, returned as float32,
         shape ``(out, in // group_size)``."""
         if self.scale_rule == "max_abs":
             scales = self._max_abs_scales(self.coeffs)
+        elif self.scale_rule == "mean_abs":
+            scales = self._mean_abs_scales(self.coeffs)
         elif self.scale_rule == "learned":
             scales = mx.maximum(self.scales, MIN_SCALE)
         else:
@@ -265,12 +321,20 @@ class GenomeLinear(nn.Module):
         """Group scales repeated per block, shape ``(out, in // C, 1)``."""
         return mx.repeat(self.group_scales(), self._config.blocks_per_group, axis=1)[..., None]
 
+    def _round_codes(self, x: mx.array) -> mx.array:
+        """Codes for ``x = coeff / scale``: signs for ``"sign"``, otherwise ``x``
+        clipped to ``[code_min, code_max]`` and rounded to the nearest integer."""
+        cfg = self._config
+        if cfg.code_format == "sign":
+            return mx.where(x < 0, -1.0, 1.0)
+        return mx.round(mx.clip(x, cfg.code_min, cfg.code_max))
+
     def _dequantized_codes(self) -> mx.array:
         """Code values ``scale * q`` with straight-through rounding, ``(out, in // C, P)``."""
         cfg = self._config
         scale = self._block_scales()
-        if self.scale_rule == "max_abs":
-            q = mx.round(mx.clip(self.coeffs / scale, cfg.code_min, cfg.code_max))
+        if self.scale_rule in ("max_abs", "mean_abs"):
+            q = self._round_codes(self.coeffs / scale)
             return self.coeffs + mx.stop_gradient(q * scale - self.coeffs)
         q = mx.clip(self.coeffs / scale, cfg.code_min, cfg.code_max)
         q = q + mx.stop_gradient(mx.round(q) - q)
@@ -288,8 +352,7 @@ class GenomeLinear(nn.Module):
 
     def export(self) -> tuple[mx.array, mx.array]:
         """Stored state: int8 codes ``(out, in // C, P)`` and float16 scales ``(out, in // group_size)``."""
-        cfg = self._config
-        q = mx.round(mx.clip(self.coeffs / self._block_scales(), cfg.code_min, cfg.code_max))
+        q = self._round_codes(self.coeffs / self._block_scales())
         return q.astype(mx.int8), self.group_scales().astype(mx.float16)
 
     @property
@@ -306,10 +369,10 @@ class GenomeLinear(nn.Module):
         """Exon indices for every block, shape ``(out, in // C, P)``."""
         return self._indices
 
-    def stored_bits(self) -> int:
+    def stored_bits(self) -> float:
         """Bits this layer stores: codes plus scales. The shared library is free."""
         groups = self.out_features * self.in_features // self._config.group_size
-        return self.coeffs.size * self._config.code_bits + groups * SCALE_BITS
+        return float(self.coeffs.size * self._config.bits_per_code + groups * SCALE_BITS)
 
     def bits_per_weight(self) -> float:
         return self.stored_bits() / (self.in_features * self.out_features)
@@ -322,11 +385,11 @@ def fit_genome_linear(
 
     The coefficients of each block are the least-squares fit of its ``C`` weights
     on its ``P`` hashed exons; if the exons are linearly dependent (``P > C``),
-    the fit with the smallest norm is used. The scales then start at the max-abs
-    rule, one per group with the largest ``|coeff|`` mapped to ``code_max``.
-    ``build_matrix()`` and ``export()`` give the stored approximation, with the
-    coefficients rounded to ``code_bits`` integers; the unrounded fit stays in
-    ``coeffs``.
+    the fit with the smallest norm is used. The scales follow the default scale
+    rule of the code format; for ``"int"`` codes that is max-abs, one scale per
+    group with the largest ``|coeff|`` mapped to ``code_max``. ``build_matrix()``
+    and ``export()`` give the stored approximation, with the coefficients rounded
+    to the codes of ``code_format``; the unrounded fit stays in ``coeffs``.
 
     ``layer_id`` is registered in ``genome`` as for any genome layer.
     """

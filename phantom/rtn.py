@@ -18,18 +18,12 @@ to float16, as it would be stored.
 
 from __future__ import annotations
 
-import math
-
 import mlx.core as mx
 
-from phantom.genome import MIN_SCALE, SCALE_BITS
+from phantom.genome import MIN_SCALE, SCALE_BITS, TERNARY_CODE_BITS
 
 AFFINE_BITS = (2, 3, 4, 5, 6, 8)
 """Code sizes that ``mx.quantize`` supports in affine mode."""
-
-TERNARY_CODE_BITS = math.log2(3)
-"""Bits per ternary code at the packing limit. Real packings come close, for
-example 5 codes per byte (1.6 bits)."""
 
 
 def symmetric_bits_per_weight(bits: int, group_size: int) -> float:

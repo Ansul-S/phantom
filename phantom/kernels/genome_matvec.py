@@ -347,8 +347,11 @@ def tile_rows(a: np.ndarray) -> np.ndarray:
 def pack_layer(layer: GenomeLinear) -> PackedGenomeLayer:
     """Convert a trained :class:`GenomeLinear` into the form the kernels read."""
     cfg = layer.config
-    if cfg.code_bits != 4:
-        raise ValueError(f"fused kernels support 4-bit codes only, got {cfg.code_bits}")
+    if cfg.code_format != "int" or cfg.code_bits != 4:
+        raise ValueError(
+            "fused kernels support 4-bit integer codes only, got "
+            f"code_format={cfg.code_format!r}, code_bits={cfg.code_bits}"
+        )
     codes, scales = layer.export()
     mx.eval(codes, scales)
     return PackedGenomeLayer(

@@ -79,6 +79,13 @@ def test_pack_layer_rejects_other_code_widths():
         pack_layer(layer)
 
 
+@pytest.mark.parametrize("code_format", ["ternary", "sign"])
+def test_pack_layer_rejects_other_code_formats(code_format):
+    layer = GenomeLinear(Genome(GenomeConfig(code_format=code_format)), 64, 8, layer_id=0)
+    with pytest.raises(ValueError):
+        pack_layer(layer)
+
+
 def test_pack_layer_stores_rows_in_tiles_of_32():
     layer = _make_layer(CONFIGS[0], in_features=128, out_features=40)
     packed = pack_layer(layer)
