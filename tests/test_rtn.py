@@ -9,6 +9,8 @@ from phantom.rtn import (
     affine_rtn,
     symmetric_bits_per_weight,
     symmetric_rtn,
+    ternary_bits_per_weight,
+    ternary_rtn,
 )
 
 
@@ -47,6 +49,19 @@ def test_sign_rtn_uses_mean_abs_scale():
     np.testing.assert_array_equal(np.sign(actual), np.where(groups < 0, -1.0, 1.0))
 
 
+def test_ternary_rtn_matches_reference():
+    weight = _weight()
+    groups = np.array(weight).reshape(16, 4, 64)
+    scale = np.abs(groups).mean(axis=-1, keepdims=True).astype(np.float16).astype(np.float32)
+    expected = (np.clip(np.round(groups / scale), -1, 1) * scale).reshape(16, 256)
+
+    actual = np.array(ternary_rtn(weight, group_size=64))
+
+    np.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-7)
+    codes = actual.reshape(16, 4, 64) / scale
+    assert set(np.unique(np.round(codes))) == {-1.0, 0.0, 1.0}
+
+
 def test_affine_rtn_matches_mlx():
     weight = _weight()
     expected = mx.dequantize(*mx.quantize(weight, group_size=64, bits=4), group_size=64, bits=4)
@@ -74,10 +89,16 @@ def test_zero_weight_stays_zero(quantize, bits):
     assert not mx.any(out).item() and not mx.any(mx.isnan(out)).item()
 
 
+def test_ternary_zero_weight_stays_zero():
+    out = ternary_rtn(mx.zeros((4, 64)))
+    assert not mx.any(out).item() and not mx.any(mx.isnan(out)).item()
+
+
 def test_bits_per_weight():
     assert symmetric_bits_per_weight(1, 64) == 1.25
     assert symmetric_bits_per_weight(4, 64) == 4.25
     assert affine_bits_per_weight(4, 64) == 4.5
+    assert ternary_bits_per_weight(64) == pytest.approx(1.5850 + 0.25, abs=1e-4)
 
 
 @pytest.mark.parametrize(
@@ -94,3 +115,9 @@ def test_bits_per_weight():
 def test_invalid_arguments_are_rejected(quantize, bits, shape):
     with pytest.raises(ValueError):
         quantize(mx.zeros(shape), bits)
+
+
+@pytest.mark.parametrize("shape, group_size", [((64,), 64), ((4, 100), 64), ((4, 64), 0)])
+def test_ternary_invalid_arguments_are_rejected(shape, group_size):
+    with pytest.raises(ValueError):
+        ternary_rtn(mx.zeros(shape), group_size)

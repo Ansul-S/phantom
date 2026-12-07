@@ -11,9 +11,14 @@ to float16, as it would be stored.
 * :func:`affine_rtn` is MLX's own quantization (``mx.quantize``), with a float16
   scale and bias per group, so it stores :func:`affine_bits_per_weight` bits per
   weight.
+* :func:`ternary_rtn` is the BitNet b1.58 rule with one float16 scale per group:
+  codes -1, 0 and 1, so it stores :func:`ternary_bits_per_weight` bits per
+  weight.
 """
 
 from __future__ import annotations
+
+import math
 
 import mlx.core as mx
 
@@ -21,6 +26,10 @@ from phantom.genome import MIN_SCALE, SCALE_BITS
 
 AFFINE_BITS = (2, 3, 4, 5, 6, 8)
 """Code sizes that ``mx.quantize`` supports in affine mode."""
+
+TERNARY_CODE_BITS = math.log2(3)
+"""Bits per ternary code at the packing limit. Real packings come close, for
+example 5 codes per byte (1.6 bits)."""
 
 
 def symmetric_bits_per_weight(bits: int, group_size: int) -> float:
@@ -31,6 +40,11 @@ def symmetric_bits_per_weight(bits: int, group_size: int) -> float:
 def affine_bits_per_weight(bits: int, group_size: int) -> float:
     """Stored bits per weight of :func:`affine_rtn`: codes plus a scale and a bias per group."""
     return bits + 2 * SCALE_BITS / group_size
+
+
+def ternary_bits_per_weight(group_size: int) -> float:
+    """Stored bits per weight of :func:`ternary_rtn`: ternary codes plus one scale per group."""
+    return TERNARY_CODE_BITS + SCALE_BITS / group_size
 
 
 def _to_float16(x: mx.array) -> mx.array:
@@ -73,6 +87,22 @@ def symmetric_rtn(weight: mx.array, bits: int, group_size: int = 64) -> mx.array
         scale = mx.maximum(mx.abs(groups).max(axis=-1, keepdims=True) / code_max, MIN_SCALE)
         scale = _to_float16(scale)
         codes = mx.clip(mx.round(groups / scale), -code_max - 1, code_max)
+    return (codes * scale).reshape(out_features, in_features)
+
+
+def ternary_rtn(weight: mx.array, group_size: int = 64) -> mx.array:
+    """Weights after ternary round-to-nearest, dequantized to float32.
+
+    As in BitNet b1.58, the scale is the mean ``|w|`` of a group and the codes are
+    ``clip(round(w / scale), -1, 1)``. BitNet uses one scale per matrix; here
+    each group of ``group_size`` weights has its own, as in the other formats.
+    """
+    _check_shape(weight, group_size)
+    out_features, in_features = weight.shape
+    groups = weight.astype(mx.float32).reshape(out_features, in_features // group_size, -1)
+    scale = mx.maximum(mx.abs(groups).mean(axis=-1, keepdims=True), MIN_SCALE)
+    scale = _to_float16(scale)
+    codes = mx.clip(mx.round(groups / scale), -1, 1)
     return (codes * scale).reshape(out_features, in_features)
 
 
